@@ -27,42 +27,79 @@ function ensureUUID(id?: string | null): string {
   });
 }
 
+// Pembantu simpanan sandaran ke localStorage jika luar talian
+function saveLocalFallback(key: string, data: any) {
+  if (typeof window !== 'undefined') {
+    try {
+      localStorage.setItem(key, JSON.stringify(data));
+    } catch {}
+  }
+}
+
 // 1. SIMPAN ATAU KEMAS KINI PROFIL SEKOLAH & GRID (Langkah 1 & 2)
 export async function syncSchoolProfileToDb(profile: any, grid: TimeGridConfigState) {
   const payload = {
-    school_name: profile.name || profile.schoolName || 'Sekolah Kebangsaan',
-    school_code: profile.code || profile.schoolCode || '',
-    state_group: profile.stateGroup || 'GROUP_B',
-    session_year: profile.sessionYear || '2026/2027',
-    total_daily_slots: Number(grid.totalDailySlots) || 10,
-    slot_duration_minutes: Number(grid.slotDurationMinutes) || 30,
-    morning_start_time: grid.morningStartTime || '07:30',
-    recess_mode: grid.recessMode || 'SINGLE',
-    recess_group1_slot: Number(grid.recessGroup1Slot) || 5,
-    recess_group2_slot: Number(grid.recessGroup2Slot) || 6,
-    lunch_prayer_slot: Number(grid.lunchPrayerSlot) || 11,
-    max_consecutive_slots: Number(grid.maxConsecutiveSlots) || 3,
-    friday_max_slots: Number(grid.fridayMaxSlots) || 2,
-    cocurricular_config: grid.cocurricularConfig || { enabled: true, day: 3, startSlot: 8, slotCount: 2 },
+    school_name: profile?.name || profile?.schoolName || 'Sekolah Kebangsaan',
+    school_code: profile?.code || profile?.schoolCode || '',
+    state_group: profile?.stateGroup || 'GROUP_B',
+    session_year: profile?.sessionYear || '2026/2027',
+    total_daily_slots: Number(grid?.totalDailySlots) || 10,
+    slot_duration_minutes: Number(grid?.slotDurationMinutes) || 30,
+    morning_start_time: grid?.morningStartTime || '07:30',
+    recess_mode: grid?.recessMode || 'SINGLE',
+    recess_group1_slot: Number(grid?.recessGroup1Slot) || 5,
+    recess_group2_slot: Number(grid?.recessGroup2Slot) || 6,
+    lunch_prayer_slot: Number(grid?.lunchPrayerSlot) || 11,
+    max_consecutive_slots: Number(grid?.maxConsecutiveSlots) || 3,
+    friday_max_slots: Number(grid?.fridayMaxSlots) || 2,
+    cocurricular_config: grid?.cocurricularConfig || { enabled: true, day: 3, startSlot: 8, slotCount: 2 },
     updated_at: new Date().toISOString(),
   };
 
-  const { data: existing } = await supabase.from('school_profiles').select('id').limit(1).maybeSingle();
+  // Sentiasa simpan salinan ke memori tempatan sebagai sandaran
+  saveLocalFallback('timetable_local_school_profile', payload);
 
-  if (existing?.id) {
-    const { data, error } = await supabase.from('school_profiles').update(payload).eq('id', existing.id).select().single();
-    if (error) {
-      console.error('Ralat syncSchoolProfileToDb (Update):', error.message || error);
-      throw error;
+  try {
+    const { data: existing, error: selectErr } = await supabase
+      .from('school_profiles')
+      .select('id')
+      .limit(1)
+      .maybeSingle();
+
+    if (selectErr) {
+      console.warn('Mod Tempatan Aktif — Gagal semak profil dari Supabase:', selectErr.message || selectErr);
+      return { id: 'local_school_profile', ...payload };
     }
-    return data;
-  } else {
-    const { data, error } = await supabase.from('school_profiles').insert([payload]).select().single();
-    if (error) {
-      console.error('Ralat syncSchoolProfileToDb (Insert):', error.message || error);
-      throw error;
+
+    if (existing?.id) {
+      const { data, error } = await supabase
+        .from('school_profiles')
+        .update(payload)
+        .eq('id', existing.id)
+        .select()
+        .single();
+
+      if (error) {
+        console.warn('Mod Tempatan Aktif — Ralat syncSchoolProfileToDb (Update):', error.message || error);
+        return { id: existing.id, ...payload };
+      }
+      return data;
+    } else {
+      const { data, error } = await supabase
+        .from('school_profiles')
+        .insert([payload])
+        .select()
+        .single();
+
+      if (error) {
+        console.warn('Mod Tempatan Aktif — Ralat syncSchoolProfileToDb (Insert):', error.message || error);
+        return { id: 'local_school_profile', ...payload };
+      }
+      return data;
     }
-    return data;
+  } catch (err: any) {
+    console.warn('Mod Tempatan Aktif — Sambungan ke Supabase terputus (syncSchoolProfileToDb):', err?.message || err);
+    return { id: 'local_school_profile', ...payload };
   }
 }
 
@@ -82,16 +119,23 @@ export async function syncTeachersToDb(teachers: TeacherFormState[]) {
     is_special_leave: Boolean(t.isSpecialLeave),
   }));
 
-  const { data, error } = await supabase
-    .from('teachers')
-    .upsert(rows, { onConflict: 'code' })
-    .select();
+  saveLocalFallback('timetable_saved_teachers', teachers);
 
-  if (error) {
-    console.error('Ralat syncTeachersToDb:', error.message || error.details || error);
-    throw new Error(error.message || 'Gagal menyimpan senarai guru');
+  try {
+    const { data, error } = await supabase
+      .from('teachers')
+      .upsert(rows, { onConflict: 'code' })
+      .select();
+
+    if (error) {
+      console.warn('Mod Tempatan Aktif — Ralat syncTeachersToDb:', error.message || error.details || error);
+      return rows;
+    }
+    return data;
+  } catch (err: any) {
+    console.warn('Mod Tempatan Aktif — Sambungan ke Supabase terputus (syncTeachersToDb):', err?.message || err);
+    return rows;
   }
-  return data;
 }
 
 // 3. SIMPAN SENARAI BILIK (Langkah 3)
@@ -106,70 +150,89 @@ export async function syncRoomsToDb(rooms: RoomFormState[]) {
     capacity: Number(r.capacity) || 40,
   }));
 
-  const { data, error } = await supabase
-    .from('rooms')
-    .upsert(rows, { onConflict: 'code' })
-    .select();
+  saveLocalFallback('timetable_saved_rooms', rooms);
 
-  if (error) {
-    console.error('Ralat syncRoomsToDb:', error.message || error.details || error);
-    throw new Error(error.message || 'Gagal menyimpan senarai bilik');
+  try {
+    const { data, error } = await supabase
+      .from('rooms')
+      .upsert(rows, { onConflict: 'code' })
+      .select();
+
+    if (error) {
+      console.warn('Mod Tempatan Aktif — Ralat syncRoomsToDb:', error.message || error.details || error);
+      return rows;
+    }
+    return data;
+  } catch (err: any) {
+    console.warn('Mod Tempatan Aktif — Sambungan ke Supabase terputus (syncRoomsToDb):', err?.message || err);
+    return rows;
   }
-  return data;
 }
 
 // 4. SIMPAN KELAS & DEMANDS SUBJEK (Langkah 3 & 4)
 export async function syncClassesAndDemandsToDb(classesList: ClassCohortConfig[]) {
   if (!classesList || classesList.length === 0) return [];
 
-  for (const c of classesList) {
-    const classId = ensureUUID(c.id);
+  saveLocalFallback('timetable_saved_classes', classesList);
 
-    const classPayload: any = {
-      id: classId,
-      name: c.name,
-      year_level: Number(c.yearLevel || c.gradeLevel) || 1,
-      grade_level: Number(c.gradeLevel || c.yearLevel) || 1,
-      academic_stage: c.academicStage || 'STAGE_1',
-      homeroom_id: isValidUUID(c.homeroomId) ? c.homeroomId : null,
-    };
+  try {
+    for (const c of classesList) {
+      const classId = ensureUUID(c.id);
 
-    const { data: savedClass, error: classErr } = await supabase
-      .from('classes')
-      .upsert([classPayload], { onConflict: 'name' })
-      .select('id')
-      .single();
+      const classPayload: any = {
+        id: classId,
+        name: c.name,
+        year_level: Number(c.yearLevel || c.gradeLevel) || 1,
+        grade_level: Number(c.gradeLevel || c.yearLevel) || 1,
+        academic_stage: c.academicStage || 'STAGE_1',
+        homeroom_id: isValidUUID(c.homeroomId) ? c.homeroomId : null,
+      };
 
-    if (classErr) {
-      console.error('Ralat syncClasses (Kelas):', classErr.message || classErr);
-      continue;
-    }
+      const { data: savedClass, error: classErr } = await supabase
+        .from('classes')
+        .upsert([classPayload], { onConflict: 'name' })
+        .select('id')
+        .single();
 
-    const actualClassId = savedClass?.id || classId;
+      if (classErr) {
+        console.warn('Mod Tempatan Aktif — Ralat syncClasses (Kelas):', classErr.message || classErr);
+        continue;
+      }
 
-    // Bersihkan tuntutan subjek lama bagi kelas ini sebelum menyuntik senarai terkini
-    await supabase.from('class_subject_demands').delete().eq('class_id', actualClassId);
+      const actualClassId = savedClass?.id || classId;
 
-    if (c.demands && c.demands.length > 0) {
-      const demandsRows = c.demands.map(d => ({
-        id: ensureUUID(d.id),
-        class_id: actualClassId,
-        subject_code: d.code,
-        subject_name: d.name || d.code,
-        weekly_slots: Number(d.weeklySlots) || 0,
-        assigned_teacher_id: isValidUUID(d.assignedTeacherId) ? d.assignedTeacherId : null,
-        required_room_type: d.requiredRoomType || 'CLASSROOM',
-        is_prime_time_priority: Boolean(d.isPrimeTimePriority),
-        is_parallel: Boolean(d.isParallel),
-        parallel_sync_key: d.parallelSyncKey || null,
-        teacher_allocations: d.teacherAllocations || [],
-        allowed_days: d.allowedDays || [1, 2, 3, 4, 5],
-      }));
+      // Bersihkan tuntutan subjek lama bagi kelas ini sebelum menyuntik senarai terkini
+      await supabase.from('class_subject_demands').delete().eq('class_id', actualClassId);
 
-      const { error: demandErr } = await supabase.from('class_subject_demands').insert(demandsRows);
-      if (demandErr) {
-        console.error('Ralat syncClasses (Demands):', demandErr.message || demandErr);
+      if (c.demands && c.demands.length > 0) {
+        const demandsRows = c.demands.map(d => ({
+          id: ensureUUID(d.id),
+          class_id: actualClassId,
+          subject_code: d.code,
+          subject_name: d.name || d.code,
+          weekly_slots: Number(d.weeklySlots) || 0,
+          assigned_teacher_id: isValidUUID(d.assignedTeacherId) ? d.assignedTeacherId : null,
+          required_room_type: d.requiredRoomType || 'CLASSROOM',
+          room_id: isValidUUID(d.roomId) ? d.roomId : null,
+          is_prime_time_priority: Boolean(d.isPrimeTimePriority),
+          is_parallel: Boolean(d.isParallel),
+          parallel_sync_key: d.parallelSyncKey || null,
+          teacher_allocations: d.teacherAllocations || [],
+          allowed_days: d.allowedDays || [1, 2, 3, 4, 5],
+        }));
+
+        const { error: demandErr } = await supabase.from('class_subject_demands').insert(demandsRows);
+        if (demandErr) {
+          // Sandaran tanpa lajur room_id sekiranya skema pangkalan data lama belum mempunyai lajur tersebut
+          const fallbackRows = demandsRows.map(({ room_id, ...rest }) => rest);
+          const { error: retryErr } = await supabase.from('class_subject_demands').insert(fallbackRows);
+          if (retryErr) {
+            console.warn('Mod Tempatan Aktif — Ralat syncClasses (Demands):', retryErr.message || retryErr);
+          }
+        }
       }
     }
+  } catch (err: any) {
+    console.warn('Mod Tempatan Aktif — Sambungan ke Supabase terputus (syncClassesAndDemandsToDb):', err?.message || err);
   }
 }

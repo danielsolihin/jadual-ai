@@ -15,6 +15,7 @@ import {
   TimeGridConfigState
 } from '@/types/timetable';
 import { supabase } from '@/lib/supabase';
+import { getEffectiveMatrixCells, CustomFreeMatrixConfig } from './Step2TimeGrid';
 import styles from './Step4Curriculum.module.css';
 import { 
   BookOpen, 
@@ -23,26 +24,22 @@ import {
   AlertTriangle, 
   ArrowRight, 
   ArrowLeft, 
-  Plus, 
   Trash2, 
   Users, 
   UserPlus, 
   CheckSquare, 
   Square, 
-  AlertCircle,
-  Layers,
-  Sparkles,
-  Library,
-  Copy,
-  Star,
-  Calendar,
-  Link2,
-  X,
-  DoorOpen,
-  Clock,
-  RotateCcw,
-  Sliders,
-  Settings2
+  AlertCircle, 
+  Layers, 
+  Sparkles, 
+  Library, 
+  Copy, 
+  Link2, 
+  X, 
+  DoorOpen, 
+  Clock, 
+  RotateCcw, 
+  Sliders
 } from 'lucide-react';
 
 export type TimeBandPreference = 'ANY' | 'PRE_RECESS' | 'POST_RECESS' | 'AFTERNOON';
@@ -56,6 +53,14 @@ export interface PredefinedSubject {
   isParallel?: boolean;
   parallelSyncKey?: string;
   timeBandPreference?: TimeBandPreference;
+}
+
+export interface TemuSubjectAssignmentConfig {
+  subjectLabel: string;
+  totalMatrixSlots: number;
+  isConcurrentHalaqah: boolean;
+  roomId?: string;
+  allocations: { teacherId: string; slots: number }[];
 }
 
 const INITIAL_SUBJECT_REGISTRY: PredefinedSubject[] = [
@@ -161,18 +166,53 @@ export default function Step4Curriculum(props: Props) {
     classes = [],
     teachers = [],
     rooms = [],
-    schoolType,
     timeGridConfig,
     stateGroup = 'GROUP_B',
-    lockedSlots = [],
     onUpdateClasses,
     setClasses,
-    onUpdateLockedSlots,
     onNext,
     onBack,
   } = props;
 
-  // KONFIGURASI HAD SLOT FLEKSIBEL (BOLEH DIEDIT OLEH ADMIN)
+  // =========================================================================
+  // BACA KONFIGURASI MOD TETAPAN BEBAS (MATRIKS LANGKAH 2) & AGIHAN GURU TEMU
+  // =========================================================================
+  const freeMatrixConfig: CustomFreeMatrixConfig | null = useMemo(() => {
+    const fromProps = (timeGridConfig as any)?.customMatrixConfig;
+    if (fromProps && typeof fromProps === 'object') return fromProps;
+    if (typeof window !== 'undefined') {
+      try {
+        const raw = localStorage.getItem('timetable_free_matrix_config');
+        if (raw) return JSON.parse(raw);
+      } catch {}
+    }
+    return null;
+  }, [timeGridConfig]);
+
+  const isFreeMatrixMode = Boolean(
+    (timeGridConfig as any)?.isFreeMatrixMode || freeMatrixConfig?.enabled
+  );
+
+  const [temuAssignmentsMap, setTemuAssignmentsMap] = useState<Record<string, TemuSubjectAssignmentConfig>>(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        const raw = localStorage.getItem('timetable_temu_assignments');
+        if (raw) return JSON.parse(raw);
+      } catch {}
+    }
+    return {};
+  });
+
+  const saveTemuAssignments = (nextMap: Record<string, TemuSubjectAssignmentConfig>) => {
+    setTemuAssignmentsMap(nextMap);
+    if (typeof window !== 'undefined') {
+      try {
+        localStorage.setItem('timetable_temu_assignments', JSON.stringify(nextMap));
+      } catch {}
+    }
+  };
+
+  // KONFIGURASI HAD SLOT FLEKSIBEL
   const [slotLimits, setSlotLimits] = useState<SlotLimitsConfig>(() => {
     if (typeof window !== 'undefined') {
       try {
@@ -234,8 +274,10 @@ export default function Step4Curriculum(props: Props) {
 
   const activeClassesList = localClasses.length > 0 ? localClasses : classes;
 
+  // KIRAAN BEBAN GURU KESELURUHAN (TERMASUK TOLAKAN KUOTA MASA TEMU / HQ)
   const globalTeacherLoadMap = useMemo(() => {
     const map = new Map<string, number>();
+
     activeClassesList.forEach(cls => {
       (cls.demands || []).forEach(d => {
         if (d.teacherAllocations && d.teacherAllocations.length > 0) {
@@ -249,10 +291,48 @@ export default function Step4Curriculum(props: Props) {
         }
       });
     });
-    return map;
-  }, [activeClassesList]);
 
-  // FUNGSI SIMPANAN PINTAR DENGAN AUTOMATIC FALLBACK
+    if (isFreeMatrixMode && freeMatrixConfig) {
+      const concurrentMaxByTeacherAndLabel = new Map<string, number>();
+
+      activeClassesList.forEach(cls => {
+        const cells = getEffectiveMatrixCells(freeMatrixConfig, cls.id);
+        const temuCounts = new Map<string, number>();
+        Object.values(cells).forEach(c => {
+          if (c?.type === 'TEMU') {
+            const lbl = (c.label || 'TEMU').trim().toUpperCase();
+            if (lbl !== 'PH' && lbl !== 'PERH') {
+              temuCounts.set(lbl, (temuCounts.get(lbl) || 0) + 1);
+            }
+          }
+        });
+
+        temuCounts.forEach((slotCount, upperLabel) => {
+          const cfg = temuAssignmentsMap[`${cls.id}__${upperLabel}`];
+          if (!cfg || !cfg.allocations) return;
+
+          cfg.allocations.forEach(alloc => {
+            if (!alloc.teacherId || !alloc.slots) return;
+            const w = Number(alloc.slots) || 0;
+            if (cfg.isConcurrentHalaqah) {
+              const key = `${alloc.teacherId}__${upperLabel}`;
+              concurrentMaxByTeacherAndLabel.set(key, Math.max(concurrentMaxByTeacherAndLabel.get(key) || 0, w));
+            } else {
+              map.set(alloc.teacherId, (map.get(alloc.teacherId) || 0) + w);
+            }
+          });
+        });
+      });
+
+      concurrentMaxByTeacherAndLabel.forEach((w, key) => {
+        const teacherId = key.split('__')[0];
+        map.set(teacherId, (map.get(teacherId) || 0) + w);
+      });
+    }
+
+    return map;
+  }, [activeClassesList, isFreeMatrixMode, freeMatrixConfig, temuAssignmentsMap]);
+
   const saveDemandsToDb = async (targetClsId: string, demandsList: SubjectDemandFormItem[]) => {
     if (!targetClsId || !demandsList || demandsList.length === 0) return;
 
@@ -478,7 +558,6 @@ export default function Step4Curriculum(props: Props) {
     return g <= 3 ? 'STAGE_1' : 'STAGE_2';
   };
 
-  // KIRAAN HAD WAKTU MENGIKUT PENETAPAN ADMIN
   const getTargetSlotsForClass = (cls: ClassCohortConfig): number => {
     const stage = getNormalizedStage(cls);
     if (stage === 'STAGE_1') return slotLimits.stage1;
@@ -511,6 +590,130 @@ export default function Step4Curriculum(props: Props) {
 
   const currentClass = activeClassesList[selectedClassIndex] || activeClassesList[0] || null;
   const currentGrade = currentClass ? getNormalizedGrade(currentClass) : 1;
+
+  // Senarai Masa Temu Subjek (cth: HQ) daripada Matriks Langkah 2 bagi kelas semasa
+  const currentClassTemuItems = useMemo(() => {
+    if (!isFreeMatrixMode || !freeMatrixConfig || !currentClass) return [];
+    const cells = getEffectiveMatrixCells(freeMatrixConfig, currentClass.id);
+    const counts = new Map<string, { label: string; slots: number }>();
+
+    Object.values(cells).forEach(c => {
+      if (c?.type === 'TEMU') {
+        const raw = (c.label || 'TEMU').trim();
+        const upper = raw.toUpperCase();
+        if (upper === 'PH' || upper === 'PERH') return;
+        const prev = counts.get(upper);
+        counts.set(upper, { label: raw, slots: (prev?.slots || 0) + 1 });
+      }
+    });
+
+    return Array.from(counts.entries()).map(([upperKey, info]) => {
+      const mapKey = `${currentClass.id}__${upperKey}`;
+      const existing = temuAssignmentsMap[mapKey];
+      return {
+        upperKey,
+        mapKey,
+        label: info.label,
+        slots: info.slots,
+        config: existing || {
+          subjectLabel: info.label,
+          totalMatrixSlots: info.slots,
+          isConcurrentHalaqah: true,
+          roomId: '',
+          allocations: [],
+        },
+      };
+    });
+  }, [isFreeMatrixMode, freeMatrixConfig, currentClass, temuAssignmentsMap]);
+
+  // Semakan pertindihan bilik bagi Masa Temu (HQ) merentas kelas lain
+  const temuRoomClashWarnings = useMemo(() => {
+    const warnings: Record<string, string[]> = {};
+    if (!isFreeMatrixMode || !freeMatrixConfig || !currentClass) return warnings;
+
+    const myCells = getEffectiveMatrixCells(freeMatrixConfig, currentClass.id);
+
+    currentClassTemuItems.forEach(item => {
+      const myEffectiveRoom = item.config.roomId || currentClass.homeroomId || '';
+      if (!myEffectiveRoom) return;
+
+      const mySlots: string[] = [];
+      Object.entries(myCells).forEach(([coord, c]) => {
+        if (c?.type === 'TEMU' && (c.label || 'TEMU').trim().toUpperCase() === item.upperKey) {
+          mySlots.push(coord);
+        }
+      });
+
+      const clashes: string[] = [];
+      activeClassesList.forEach(otherCls => {
+        if (otherCls.id === currentClass.id) return;
+        const otherCells = getEffectiveMatrixCells(freeMatrixConfig, otherCls.id);
+
+        mySlots.forEach(coord => {
+          const otherCell = otherCells[coord];
+          if (!otherCell || otherCell.type !== 'TEMU') return;
+          const otherUpper = (otherCell.label || 'TEMU').trim().toUpperCase();
+          if (otherUpper === 'PH' || otherUpper === 'PERH') return;
+
+          const otherCfg = temuAssignmentsMap[`${otherCls.id}__${otherUpper}`];
+          const otherRoom = otherCfg?.roomId || otherCls.homeroomId || '';
+
+          if (otherRoom === myEffectiveRoom) {
+            const bothConcurrent =
+              item.config.isConcurrentHalaqah &&
+              otherCfg?.isConcurrentHalaqah &&
+              otherUpper === item.upperKey;
+
+            if (!bothConcurrent) {
+              const roomObj = rooms.find(r => r.id === myEffectiveRoom);
+              const msg = `Bertembung dengan kelas ${otherCls.name} (${otherUpper}) di ${roomObj?.name || 'bilik yang sama'}`;
+              if (!clashes.includes(msg)) clashes.push(msg);
+            }
+          }
+        });
+      });
+
+      if (clashes.length > 0) {
+        warnings[item.upperKey] = clashes;
+      }
+    });
+
+    return warnings;
+  }, [isFreeMatrixMode, freeMatrixConfig, currentClass, currentClassTemuItems, activeClassesList, temuAssignmentsMap, rooms]);
+
+  const handleUpdateTemuConfig = (
+    mapKey: string,
+    label: string,
+    totalMatrixSlots: number,
+    updater: (prev: TemuSubjectAssignmentConfig) => TemuSubjectAssignmentConfig
+  ) => {
+    const base: TemuSubjectAssignmentConfig = temuAssignmentsMap[mapKey] || {
+      subjectLabel: label,
+      totalMatrixSlots,
+      isConcurrentHalaqah: true,
+      roomId: '',
+      allocations: [],
+    };
+    const next = updater({ ...base, subjectLabel: label, totalMatrixSlots });
+    saveTemuAssignments({
+      ...temuAssignmentsMap,
+      [mapKey]: next,
+    });
+  };
+
+  const handleCopyTemuToSameGrade = (sourceCfg: TemuSubjectAssignmentConfig, upperKey: string) => {
+    if (!currentClass) return;
+    const sameGradeClasses = activeClassesList.filter(c => getNormalizedGrade(c) === currentGrade);
+    if (!confirm(`Salin agihan guru & bilik ${sourceCfg.subjectLabel} ke semua ${sameGradeClasses.length} kelas Tahun ${currentGrade}?`)) {
+      return;
+    }
+    const nextMap = { ...temuAssignmentsMap };
+    sameGradeClasses.forEach(cls => {
+      nextMap[`${cls.id}__${upperKey}`] = JSON.parse(JSON.stringify(sourceCfg));
+    });
+    saveTemuAssignments(nextMap);
+    alert(`Agihan guru & bilik ${sourceCfg.subjectLabel} berjaya disalin ke semua kelas Tahun ${currentGrade}!`);
+  };
 
   const currentRoom = useMemo(() => {
     if (!currentClass?.homeroomId) return null;
@@ -648,6 +851,23 @@ export default function Step4Curriculum(props: Props) {
     updateCurrentClassDemands(updatedDemands);
   };
 
+  const handlePerhSlotsChange = async (demandId: string, slotsCount: number) => {
+    if (!currentClass) return;
+    const val = Math.max(1, Math.min(4, Number(slotsCount) || 1));
+    const updatedDemands = currentClass.demands.map(d => {
+      if (d.id === demandId || d.code === 'PERH') {
+        return {
+          ...d,
+          weeklySlots: val,
+          annualHours: val * 32,
+          blockSize: (val >= 2 ? 'DOUBLE' : 'SINGLE') as 'DOUBLE' | 'SINGLE',
+        };
+      }
+      return d;
+    });
+    updateCurrentClassDemands(updatedDemands);
+  };
+
   const handlePerhLocationChange = async (demandId: string, locationVal: string) => {
     if (!currentClass) return;
     const isStandardType = locationVal === 'HALL' || locationVal === 'FIELD' || locationVal === 'CLASSROOM';
@@ -669,10 +889,11 @@ export default function Step4Curriculum(props: Props) {
     const perh = currentClass.demands.find(d => d.code === 'PERH');
     if (!perh) return;
     const day = perh.allowedDays?.[0] || 1;
+    const slots = Math.max(1, Number(perh.weeklySlots) || 1);
     const loc = perh.roomId || perh.requiredRoomType || 'HALL';
     const dayName = dayPills.find(p => p.day === day)?.name || 'Isnin';
 
-    if (confirm(`Seragamkan ketetapan Perhimpunan Rasmi (${dayName}, Lokasi: ${loc}) ke SEMUA kelas?`)) {
+    if (confirm(`Seragamkan ketetapan Perhimpunan Rasmi (${dayName}, ${slots} Waktu, Lokasi: ${loc}) ke SEMUA kelas?`)) {
       const isStandardType = loc === 'HALL' || loc === 'FIELD' || loc === 'CLASSROOM';
       const updated = activeClassesList.map(c => ({
         ...c,
@@ -680,6 +901,9 @@ export default function Step4Curriculum(props: Props) {
           if (d.code === 'PERH') {
             return {
               ...d,
+              weeklySlots: slots,
+              annualHours: slots * 32,
+              blockSize: (slots >= 2 ? 'DOUBLE' : 'SINGLE') as 'DOUBLE' | 'SINGLE',
               allowedDays: [day],
               roomId: isStandardType ? undefined : loc,
               requiredRoomType: isStandardType ? (loc as RoomType) : 'HALL'
@@ -693,7 +917,7 @@ export default function Step4Curriculum(props: Props) {
       for (const cls of updated) {
         await saveDemandsToDb(cls.id, cls.demands);
       }
-      alert('Tetapan hari dan lokasi perhimpunan berjaya diseragamkan ke semua kelas!');
+      alert('Tetapan hari, masa dan lokasi perhimpunan berjaya diseragamkan ke semua kelas!');
     }
   };
 
@@ -1050,6 +1274,8 @@ export default function Step4Curriculum(props: Props) {
     }
   };
 
+  const currentPerhSlots = Math.max(1, Number(perhDemand?.weeklySlots) || 1);
+
   return (
     <div style={{
       background: '#f1f5f9',
@@ -1307,7 +1533,6 @@ export default function Step4Curriculum(props: Props) {
                   type="button"
                   onClick={handleCopyPackageToSameGrade}
                   style={{ background: '#eff6ff', color: '#1e40af', border: '1px solid #bfdbfe', padding: '0.35rem 0.75rem', borderRadius: '6px', fontSize: '0.76rem', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: '5px', cursor: 'pointer' }}
-                  title={`Salin senarai subjek ke semua kelas Tahun ${currentGrade}`}
                 >
                   <Copy size={13} /> Salin Pakej Tahun {currentGrade}
                 </button>
@@ -1322,7 +1547,6 @@ export default function Step4Curriculum(props: Props) {
                   </button>
                 )}
 
-                {/* KETETAPAN HAD SLOT & STATUS BEBAN */}
                 <div style={{ display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
                   <div style={{
                     display: 'inline-flex',
@@ -1346,7 +1570,6 @@ export default function Step4Curriculum(props: Props) {
                       setTempSlotLimits(slotLimits);
                       setIsSlotConfigModalOpen(true);
                     }}
-                    title="Ubah had maksimum waktu mingguan mengikut ketetapan sekolah anda"
                     style={{
                       background: '#ffffff',
                       border: '1px solid #cbd5e1',
@@ -1396,7 +1619,7 @@ export default function Step4Curriculum(props: Props) {
                   </span>
                   <div>
                     <strong style={{ fontSize: '0.84rem', color: '#166534' }}>
-                      Perhimpunan Rasmi [1 Waktu - W1]
+                      Perhimpunan Rasmi [{currentPerhSlots} Waktu - {currentPerhSlots > 1 ? `W1–W${currentPerhSlots}` : 'W1'}]
                     </strong>
                     <span style={{ fontSize: '0.72rem', color: '#15803d', marginLeft: '6px', fontWeight: 600 }}>
                       ✓ Wajib Semua Guru Terlibat
@@ -1418,7 +1641,6 @@ export default function Step4Curriculum(props: Props) {
                             key={p.day}
                             type="button"
                             onClick={() => handlePerhDayChange(perhDemand.id, p.day)}
-                            title={`Tetapkan Perhimpunan pada hari ${p.name}`}
                             style={{
                               width: '22px',
                               height: '22px',
@@ -1433,7 +1655,6 @@ export default function Step4Curriculum(props: Props) {
                               display: 'flex',
                               alignItems: 'center',
                               justifyContent: 'center',
-                              transition: 'all 0.15s ease'
                             }}
                           >
                             {p.label}
@@ -1441,9 +1662,27 @@ export default function Step4Curriculum(props: Props) {
                         );
                       })}
                     </div>
-                    <span style={{ fontSize: '0.72rem', color: '#166534', fontWeight: 600 }}>
-                      ({dayPills.find(p => (perhDemand.allowedDays || [1]).includes(p.day))?.name || 'Isnin'})
-                    </span>
+                  </div>
+
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                    <Clock size={14} color="#166534" />
+                    <span style={{ fontSize: '0.74rem', fontWeight: 700, color: '#166534' }}>Masa:</span>
+                    <select
+                      value={currentPerhSlots}
+                      onChange={(e) => handlePerhSlotsChange(perhDemand.id, Number(e.target.value))}
+                      style={{
+                        padding: '0.3rem 0.5rem',
+                        borderRadius: '6px',
+                        border: '1px solid #86efac',
+                        fontSize: '0.74rem',
+                        backgroundColor: '#ffffff',
+                        color: '#1e293b',
+                        fontWeight: 600
+                      }}
+                    >
+                      <option value={1}>1 Masa (30 Minit)</option>
+                      <option value={2}>2 Masa (1 Jam)</option>
+                    </select>
                   </div>
 
                   <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
@@ -1476,7 +1715,6 @@ export default function Step4Curriculum(props: Props) {
                   <button
                     type="button"
                     onClick={handleSyncPerhToAllClasses}
-                    title="Seragamkan Hari & Tempat Perhimpunan ke Semua Kelas"
                     style={{
                       background: '#ffffff',
                       color: '#166534',
@@ -1489,13 +1727,306 @@ export default function Step4Curriculum(props: Props) {
                       display: 'inline-flex',
                       alignItems: 'center',
                       gap: '4px',
-                      boxShadow: '0 1px 2px rgba(0,0,0,0.04)'
                     }}
                   >
                     <Copy size={12} />
                     <span>Seragamkan ke Semua Kelas</span>
                   </button>
                 </div>
+              </div>
+            )}
+
+            {/* ======================================================================== */}
+            {/* PENETAPAN GURU, BILIK & TOLAKAN KUOTA MASA TEMU SUBJEK (HQ)              */}
+            {/* ======================================================================== */}
+            {isFreeMatrixMode && currentClassTemuItems.length > 0 && (
+              <div style={{
+                background: '#faf5ff',
+                border: '1.5px solid #c084fc',
+                borderRadius: '10px',
+                padding: '0.85rem 1rem',
+                marginBottom: '0.75rem',
+              }}>
+                {currentClassTemuItems.map(tItem => {
+                  const cfg = tItem.config;
+                  const clashList = temuRoomClashWarnings[tItem.upperKey] || [];
+
+                  return (
+                    <div key={tItem.mapKey} style={{ marginBottom: '0.5rem' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px', marginBottom: '0.6rem' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                          <span style={{ fontSize: '0.72rem', fontWeight: 800, background: '#7e22ce', color: '#ffffff', padding: '2px 8px', borderRadius: '4px' }}>
+                            {tItem.label}
+                          </span>
+                          <strong style={{ fontSize: '0.84rem', color: '#4c1d95' }}>
+                            Masa Temu Subjek: {tItem.label} [{tItem.slots} Waktu dari Matriks Langkah 2]
+                          </strong>
+
+                          {/* PILIHAN BILIK / LOKASI UNTUK HQ */}
+                          <div style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '5px',
+                            background: '#ffffff',
+                            border: clashList.length > 0 ? '1.5px solid #ef4444' : '1px solid #d8b4fe',
+                            padding: '2px 8px',
+                            borderRadius: '6px'
+                          }}>
+                            <DoorOpen size={13} color={clashList.length > 0 ? '#dc2626' : '#6b21a8'} />
+                            <span style={{ fontSize: '0.72rem', fontWeight: 700, color: clashList.length > 0 ? '#dc2626' : '#6b21a8' }}>Bilik:</span>
+                            <select
+                              value={cfg.roomId || ''}
+                              onChange={(e) =>
+                                handleUpdateTemuConfig(tItem.mapKey, tItem.label, tItem.slots, prev => ({
+                                  ...prev,
+                                  roomId: e.target.value,
+                                }))
+                              }
+                              style={{
+                                border: 'none',
+                                background: 'transparent',
+                                fontSize: '0.72rem',
+                                fontWeight: 700,
+                                color: '#4c1d95',
+                                cursor: 'pointer',
+                                outline: 'none'
+                              }}
+                            >
+                              <option value="">🚪 Bilik Darjah Asas ({currentRoom ? currentRoom.name : 'Kelas'})</option>
+                              {rooms.map(r => (
+                                <option key={r.id} value={r.id}>
+                                  {r.name} ({r.code})
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+
+                          <label style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '5px',
+                            fontSize: '0.72rem',
+                            fontWeight: 700,
+                            color: '#6b21a8',
+                            background: '#ffffff',
+                            border: '1px solid #d8b4fe',
+                            padding: '2px 8px',
+                            borderRadius: '6px',
+                            cursor: 'pointer'
+                          }}>
+                            <input
+                              type="checkbox"
+                              checked={cfg.isConcurrentHalaqah}
+                              onChange={(e) =>
+                                handleUpdateTemuConfig(tItem.mapKey, tItem.label, tItem.slots, prev => ({
+                                  ...prev,
+                                  isConcurrentHalaqah: e.target.checked,
+                                }))
+                              }
+                              style={{ accentColor: '#7e22ce' }}
+                            />
+                            <span>🔗 Halaqah Serentak (Gabung Kelas — Kuota Ditulis Sekali)</span>
+                          </label>
+                        </div>
+
+                        <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleUpdateTemuConfig(tItem.mapKey, tItem.label, tItem.slots, prev => ({
+                                ...prev,
+                                allocations: [
+                                  ...prev.allocations,
+                                  { teacherId: teachers[0]?.id || '', slots: Math.min(6, tItem.slots) },
+                                ],
+                              }))
+                            }
+                            style={{
+                              background: '#7e22ce',
+                              color: '#ffffff',
+                              border: 'none',
+                              padding: '0.32rem 0.7rem',
+                              borderRadius: '6px',
+                              fontSize: '0.72rem',
+                              fontWeight: 700,
+                              cursor: 'pointer',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '4px'
+                            }}
+                          >
+                            <UserPlus size={12} />
+                            <span>Tambah Guru {tItem.label}</span>
+                          </button>
+
+                          {(cfg.allocations.length > 0 || cfg.roomId) && (
+                            <button
+                              type="button"
+                              onClick={() => handleCopyTemuToSameGrade(cfg, tItem.upperKey)}
+                              style={{
+                                background: '#ffffff',
+                                color: '#6b21a8',
+                                border: '1px solid #d8b4fe',
+                                padding: '0.32rem 0.65rem',
+                                borderRadius: '6px',
+                                fontSize: '0.72rem',
+                                fontWeight: 700,
+                                cursor: 'pointer',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '4px'
+                              }}
+                            >
+                              <Copy size={12} />
+                              <span>Salin Guru & Bilik ke Semua Tahun {currentGrade}</span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* AMARAN PERTINDIHAN BILIK HQ */}
+                      {clashList.length > 0 && (
+                        <div style={{
+                          background: '#fef2f2',
+                          border: '1px solid #fca5a5',
+                          color: '#b91c1c',
+                          padding: '0.45rem 0.75rem',
+                          borderRadius: '6px',
+                          fontSize: '0.72rem',
+                          fontWeight: 700,
+                          marginBottom: '0.5rem',
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: '6px'
+                        }}>
+                          <AlertTriangle size={14} color="#dc2626" />
+                          <span>Amaran Bilik: {clashList.join(' | ')}. Sila tukar bilik lain atau tandakan "Halaqah Serentak" jika berkongsi ruang.</span>
+                        </div>
+                      )}
+
+                      {cfg.allocations.length === 0 ? (
+                        <div style={{ fontSize: '0.74rem', color: '#6b21a8', background: '#ffffff', padding: '0.5rem 0.75rem', borderRadius: '6px', border: '1px dashed #d8b4fe' }}>
+                          Tiada guru ditetapkan lagi untuk <strong>{tItem.label}</strong>. Klik <strong>"+ Tambah Guru {tItem.label}"</strong> supaya masa mengajar guru ditolak daripada kuota mingguan mereka.
+                        </div>
+                      ) : (
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: '0.5rem' }}>
+                          {cfg.allocations.map((alloc, aIdx) => {
+                            const tObj = teachers.find(tc => tc.id === alloc.teacherId);
+                            const totalUsed = globalTeacherLoadMap.get(alloc.teacherId) || 0;
+                            const maxW = tObj?.maxWeeklySlots ?? 26;
+                            const remainingW = maxW - totalUsed;
+
+                            return (
+                              <div
+                                key={aIdx}
+                                style={{
+                                  background: '#ffffff',
+                                  border: remainingW < 0 ? '1.5px solid #ef4444' : '1px solid #d8b4fe',
+                                  borderRadius: '8px',
+                                  padding: '0.45rem 0.65rem',
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  gap: '6px',
+                                  flexWrap: 'wrap'
+                                }}
+                              >
+                                <select
+                                  value={alloc.teacherId}
+                                  onChange={(e) =>
+                                    handleUpdateTemuConfig(tItem.mapKey, tItem.label, tItem.slots, prev => {
+                                      const nextAllocs = [...prev.allocations];
+                                      nextAllocs[aIdx] = { ...nextAllocs[aIdx], teacherId: e.target.value };
+                                      return { ...prev, allocations: nextAllocs };
+                                    })
+                                  }
+                                  style={{
+                                    flex: 1,
+                                    minWidth: '170px',
+                                    padding: '0.3rem 0.45rem',
+                                    borderRadius: '6px',
+                                    border: '1px solid #cbd5e1',
+                                    fontSize: '0.74rem',
+                                    backgroundColor: '#ffffff'
+                                  }}
+                                >
+                                  {teachers.map(tc => (
+                                    <option key={tc.id} value={tc.id}>
+                                      {getTeacherDisplayName(tc)}
+                                    </option>
+                                  ))}
+                                </select>
+
+                                <div style={{ display: 'inline-flex', alignItems: 'center', gap: '3px' }}>
+                                  <input
+                                    type="number"
+                                    min={1}
+                                    max={tItem.slots}
+                                    value={alloc.slots}
+                                    onChange={(e) =>
+                                      handleUpdateTemuConfig(tItem.mapKey, tItem.label, tItem.slots, prev => {
+                                        const nextAllocs = [...prev.allocations];
+                                        nextAllocs[aIdx] = {
+                                          ...nextAllocs[aIdx],
+                                          slots: Math.max(1, Math.min(tItem.slots, Number(e.target.value) || 1)),
+                                        };
+                                        return { ...prev, allocations: nextAllocs };
+                                      })
+                                    }
+                                    style={{
+                                      width: '46px',
+                                      padding: '0.28rem',
+                                      borderRadius: '5px',
+                                      border: '1.5px solid #7e22ce',
+                                      textAlign: 'center',
+                                      fontWeight: 800,
+                                      fontSize: '0.76rem'
+                                    }}
+                                  />
+                                  <span style={{ fontSize: '0.72rem', fontWeight: 700, color: '#4c1d95' }}>W</span>
+                                </div>
+
+                                <span
+                                  style={{
+                                    fontSize: '0.68rem',
+                                    fontWeight: 700,
+                                    padding: '2px 6px',
+                                    borderRadius: '4px',
+                                    background: remainingW < 0 ? '#fef2f2' : '#f0fdf4',
+                                    color: remainingW < 0 ? '#dc2626' : '#15803d',
+                                    border: `1px solid ${remainingW < 0 ? '#fecaca' : '#bbf7d0'}`
+                                  }}
+                                >
+                                  {remainingW < 0 ? `Lebih ${Math.abs(remainingW)}W` : `Baki: ${remainingW}W`}
+                                </span>
+
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleUpdateTemuConfig(tItem.mapKey, tItem.label, tItem.slots, prev => ({
+                                      ...prev,
+                                      allocations: prev.allocations.filter((_, idx) => idx !== aIdx),
+                                    }))
+                                  }
+                                  style={{
+                                    background: '#fef2f2',
+                                    border: '1px solid #fecaca',
+                                    color: '#dc2626',
+                                    padding: '4px',
+                                    borderRadius: '5px',
+                                    cursor: 'pointer',
+                                    display: 'inline-flex'
+                                  }}
+                                >
+                                  <Trash2 size={12} />
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             )}
 
@@ -1571,7 +2102,6 @@ export default function Step4Curriculum(props: Props) {
                                   color: isDuplicate ? '#991b1b' : badgeStyle.color,
                                   display: 'inline-block'
                                 }}
-                                title={isDuplicate ? "Subjek bertindih / berganda!" : ""}
                               >
                                 {demand.code}
                               </span>
@@ -1589,7 +2119,6 @@ export default function Step4Curriculum(props: Props) {
                                     gap: '2px', 
                                     fontWeight: 700
                                   }}
-                                  title={`Subjek Selari: Berkongsi masa serentak (Kunci: ${demand.parallelSyncKey || 'SELARI'})`}
                                 >
                                   <Link2 size={8} /> {demand.parallelSyncKey || 'SELARI'}
                                 </span>
@@ -1598,19 +2127,17 @@ export default function Step4Curriculum(props: Props) {
                           </td>
 
                           <td style={{ padding: '0.45rem 0.6rem' }}>
-                            <div>
-                              <select
-                                value={demand.code}
-                                onChange={(e) => handleSubjectDropdownChange(demand.id, e.target.value)}
-                                style={{ width: '100%', padding: '0.35rem 0.5rem', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '0.76rem', fontWeight: 400, backgroundColor: '#ffffff', color: '#1e293b' }}
-                              >
-                                {subjectRegistry.map((reg) => (
-                                  <option key={reg.code} value={reg.code}>
-                                    {reg.name} ({reg.code}) {reg.isParallel ? `[Selari: ${reg.parallelSyncKey}]` : ''}
-                                  </option>
-                                ))}
-                              </select>
-                            </div>
+                            <select
+                              value={demand.code}
+                              onChange={(e) => handleSubjectDropdownChange(demand.id, e.target.value)}
+                              style={{ width: '100%', padding: '0.35rem 0.5rem', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '0.76rem', fontWeight: 400, backgroundColor: '#ffffff', color: '#1e293b' }}
+                            >
+                              {subjectRegistry.map((reg) => (
+                                <option key={reg.code} value={reg.code}>
+                                  {reg.name} ({reg.code}) {reg.isParallel ? `[Selari: ${reg.parallelSyncKey}]` : ''}
+                                </option>
+                              ))}
+                            </select>
                           </td>
 
                           <td style={{ textAlign: 'center', padding: '0.45rem 0.4rem' }}>
@@ -1621,7 +2148,6 @@ export default function Step4Curriculum(props: Props) {
                                 max={40}
                                 value={demand.weeklySlots ?? ''}
                                 onChange={(e) => handleWeeklySlotsChange(demand.id, e.target.value)}
-                                title="Ubah bilangan waktu"
                                 style={{
                                   width: '48px',
                                   padding: '0.3rem 0.35rem',
@@ -1673,7 +2199,6 @@ export default function Step4Curriculum(props: Props) {
                                   <button
                                     type="button"
                                     onClick={() => handleTeacherAssignment(demand.id, '')}
-                                    title="Padam / Kosongkan Guru Ini"
                                     style={{
                                       background: '#fef2f2',
                                       border: '1px solid #fecaca',
@@ -1685,7 +2210,6 @@ export default function Step4Curriculum(props: Props) {
                                       alignItems: 'center',
                                       justifyContent: 'center',
                                       flexShrink: 0,
-                                      transition: 'all 0.15s ease'
                                     }}
                                   >
                                     <Trash2 size={13} />
@@ -1695,7 +2219,6 @@ export default function Step4Curriculum(props: Props) {
                             )}
                           </td>
 
-                          {/* ZON WAKTU */}
                           <td style={{ padding: '0.45rem 0.6rem' }}>
                             <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', alignItems: 'flex-start' }}>
                               <div style={{ width: '100%' }}>
@@ -1717,7 +2240,6 @@ export default function Step4Curriculum(props: Props) {
                                     fontWeight: 600,
                                     cursor: 'pointer'
                                   }}
-                                  title="Pilihan zon ini akan kekal tersimpan"
                                 >
                                   <option value="ANY">🌐 Zon: Bebas (W1–W10)</option>
                                   <option value="PRE_RECESS">☀️ Zon Pagi: Pra-Rehat (W1–W4)</option>
@@ -1800,7 +2322,6 @@ export default function Step4Curriculum(props: Props) {
                             </div>
                           </td>
 
-                          {/* HARI DIBENARKAN */}
                           <td style={{ textAlign: 'center', padding: '0.45rem 0.4rem' }}>
                             <div>
                               <div style={{ display: 'inline-flex', alignItems: 'center', gap: '3px', background: '#f8fafc', padding: '2px 5px', borderRadius: '6px', border: '1px solid #cbd5e1' }}>
@@ -1811,7 +2332,6 @@ export default function Step4Curriculum(props: Props) {
                                       key={p.day}
                                       type="button"
                                       onClick={() => handleToggleAllowedDay(demand.id, p.day)}
-                                      title={`${p.name}: ${isAllowed ? 'DIBENARKAN (Klik untuk sekat)' : 'DISEKAT (Klik untuk benarkan)'}`}
                                       style={{
                                         width: '22px',
                                         height: '22px',
@@ -1826,7 +2346,6 @@ export default function Step4Curriculum(props: Props) {
                                         display: 'flex',
                                         alignItems: 'center',
                                         justifyContent: 'center',
-                                        transition: 'all 0.15s ease'
                                       }}
                                     >
                                       {p.label}
@@ -1846,7 +2365,7 @@ export default function Step4Curriculum(props: Props) {
                               </div>
 
                               {isDayOverCapacity && (
-                                <div style={{ fontSize: '0.60rem', color: '#dc2626', marginTop: '1px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '2px' }} title="Slot waktu padat">
+                                <div style={{ fontSize: '0.60rem', color: '#dc2626', marginTop: '1px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '2px' }}>
                                   <AlertCircle size={10} /> Padat ({demand.weeklySlots}W / {currentDays.length} Hari)
                                 </div>
                               )}
@@ -1930,7 +2449,6 @@ export default function Step4Curriculum(props: Props) {
               display: 'inline-flex',
               alignItems: 'center',
               gap: '6px',
-              transition: 'all 0.15s ease'
             }}
           >
             <ArrowLeft size={16} />
@@ -1954,7 +2472,6 @@ export default function Step4Curriculum(props: Props) {
               alignItems: 'center',
               gap: '8px',
               boxShadow: activeClassesList.length === 0 ? 'none' : '0 2px 6px rgba(37,99,235,0.3)',
-              transition: 'background-color 0.15s ease'
             }}
           >
             <span>Seterusnya: Analisa Pra-Penjanaan AI</span>
@@ -1964,7 +2481,7 @@ export default function Step4Curriculum(props: Props) {
 
       </div>
 
-      {/* MODAL KETETAPAN HAD SLOT WAKTU SEKOLAH (FUNGSI BAHARU) */}
+      {/* MODAL KETETAPAN HAD SLOT WAKTU SEKOLAH */}
       {isSlotConfigModalOpen && (
         <div style={{ position: 'fixed', inset: 0, background: 'rgba(15,23,42,0.5)', backdropFilter: 'blur(3px)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 120 }}>
           <div style={{ background: '#ffffff', padding: '1.5rem', borderRadius: '16px', maxWidth: '480px', width: '100%', boxShadow: '0 20px 25px -5px rgba(0,0,0,0.2)' }}>
@@ -1975,18 +2492,10 @@ export default function Step4Curriculum(props: Props) {
                   Ketetapan Had Waktu Mingguan
                 </h3>
               </div>
-              <button 
-                type="button" 
-                onClick={() => setIsSlotConfigModalOpen(false)}
-                style={{ background: 'none', border: 'none', cursor: 'pointer', padding: '4px' }}
-              >
+              <button type="button" onClick={() => setIsSlotConfigModalOpen(false)} style={{ background: 'none', border: 'none', cursor: 'pointer', padding: '4px' }}>
                 <X size={16} color="#64748b" />
               </button>
             </div>
-
-            <p style={{ fontSize: '0.78rem', color: '#64748b', marginBottom: '1.25rem', lineHeight: 1.4 }}>
-              Sesuaikan had maksimum slot waktu seminggu bagi setiap tahap mengikut waktu persekolahan rasmi sekolah anda.
-            </p>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem', marginBottom: '1.5rem' }}>
               <div style={{ background: '#f8fafc', padding: '0.75rem', borderRadius: '8px', border: '1px solid #e2e8f0' }}>
@@ -2051,18 +2560,10 @@ export default function Step4Curriculum(props: Props) {
             </div>
 
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', borderTop: '1px solid #f1f5f9', paddingTop: '0.75rem' }}>
-              <button
-                type="button"
-                onClick={() => setIsSlotConfigModalOpen(false)}
-                style={{ padding: '0.45rem 1rem', borderRadius: '6px', border: '1px solid #cbd5e1', background: '#ffffff', color: '#475569', fontSize: '0.78rem', fontWeight: 700, cursor: 'pointer' }}
-              >
+              <button type="button" onClick={() => setIsSlotConfigModalOpen(false)} style={{ padding: '0.45rem 1rem', borderRadius: '6px', border: '1px solid #cbd5e1', background: '#ffffff', color: '#475569', fontSize: '0.78rem', fontWeight: 700, cursor: 'pointer' }}>
                 Batal
               </button>
-              <button
-                type="button"
-                onClick={handleSaveSlotLimits}
-                style={{ padding: '0.45rem 1.25rem', borderRadius: '6px', border: 'none', background: '#2563eb', color: '#ffffff', fontSize: '0.78rem', fontWeight: 700, cursor: 'pointer', boxShadow: '0 2px 4px rgba(37,99,235,0.25)' }}
-              >
+              <button type="button" onClick={handleSaveSlotLimits} style={{ padding: '0.45rem 1.25rem', borderRadius: '6px', border: 'none', background: '#2563eb', color: '#ffffff', fontSize: '0.78rem', fontWeight: 700, cursor: 'pointer' }}>
                 Simpan Ketetapan
               </button>
             </div>
@@ -2080,15 +2581,10 @@ export default function Step4Curriculum(props: Props) {
               </div>
               <div>
                 <h3 style={{ fontSize: '1.1rem', fontWeight: 800, margin: 0, color: '#991b1b' }}>AMARAN: Waktu Subjek Melebihi Had Ditetapkan</h3>
-                <p style={{ margin: '2px 0 0 0', fontSize: '0.80rem', color: '#b91c1c' }}>Penyusunan jadual waktu mungkin mengalami waktu tercicir jika grid masa sekolah tidak mencukupi.</p>
               </div>
             </div>
 
             <div style={{ maxHeight: '280px', overflowY: 'auto', paddingRight: '8px', display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
-              <p style={{ fontSize: '0.80rem', color: '#334155', margin: 0, lineHeight: 1.5 }}>
-                Kelas-kelas di bawah menuntut jumlah waktu yang melebihi had kuota semasa. Anda boleh seimbangkan semula waktu subjek, menaikkan had kuota dalam tetapan, atau mengabaikan amaran ini jika grid masa sekolah anda sememangnya mencukupi.
-              </p>
-
               {overloadErrorModal.errors.map((err, idx) => (
                 <div key={idx} style={{ background: '#fef2f2', border: '1px solid #fca5a5', padding: '0.75rem', borderRadius: '8px' }}>
                   <div style={{ fontSize: '0.82rem', color: '#7f1d1d', fontWeight: 600, display: 'flex', justifyContent: 'space-between' }}>
@@ -2098,13 +2594,6 @@ export default function Step4Curriculum(props: Props) {
                   <div style={{ fontSize: '0.78rem', color: '#991b1b', marginTop: '4px' }}>
                     Menuntut: <strong>{err.demanded} Waktu</strong> &nbsp; | &nbsp; Had Semasa: <strong>{err.maxAllowed} Waktu</strong>
                   </div>
-                  
-                  {err.duplicates.length > 0 && (
-                    <div style={{ fontSize: '0.72rem', color: '#b91c1c', marginTop: '6px', display: 'flex', gap: '4px' }}>
-                      <AlertCircle size={12} style={{ marginTop: '2px' }} />
-                      <span>Subjek bertindih/berganda dikesan: <strong>{err.duplicates.join(', ')}</strong>.</span>
-                    </div>
-                  )}
                 </div>
               ))}
             </div>
@@ -2134,9 +2623,9 @@ export default function Step4Curriculum(props: Props) {
                   type="button"
                   onClick={() => {
                     setOverloadErrorModal({ isOpen: false, errors: [] });
-                    handleProceedToNext(true); // Paksa teruskan
+                    handleProceedToNext(true);
                   }}
-                  style={{ background: '#dc2626', color: '#ffffff', border: 'none', padding: '0.55rem 1.25rem', borderRadius: '8px', fontSize: '0.80rem', fontWeight: 700, cursor: 'pointer', boxShadow: '0 2px 4px rgba(220,38,38,0.25)' }}
+                  style={{ background: '#dc2626', color: '#ffffff', border: 'none', padding: '0.55rem 1.25rem', borderRadius: '8px', fontSize: '0.80rem', fontWeight: 700, cursor: 'pointer' }}
                 >
                   Abaikan & Teruskan Juga →
                 </button>
@@ -2157,18 +2646,10 @@ export default function Step4Curriculum(props: Props) {
                   Bank Subjek: Pakej Tahun {currentGrade}
                 </h3>
               </div>
-              <button 
-                type="button" 
-                onClick={() => setIsBankModalOpen(false)}
-                style={{ background: 'none', border: 'none', cursor: 'pointer', padding: '4px' }}
-              >
+              <button type="button" onClick={() => setIsBankModalOpen(false)} style={{ background: 'none', border: 'none', cursor: 'pointer', padding: '4px' }}>
                 <X size={16} color="#64748b" />
               </button>
             </div>
-
-            <p style={{ fontSize: '0.78rem', color: '#64748b', marginBottom: '1rem' }}>
-              Tandakan subjek yang diambil oleh kohort ini untuk diselaraskan ke dalam senarai PdP kelas.
-            </p>
 
             <div style={{ maxHeight: '280px', overflowY: 'auto', marginBottom: '1rem', display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(250px, 1fr))', gap: '0.5rem' }}>
               {subjectRegistry.map((reg) => {
@@ -2188,7 +2669,6 @@ export default function Step4Curriculum(props: Props) {
                       border: isChecked ? '1.5px solid #2563eb' : '1px solid #e2e8f0',
                       background: isChecked ? '#eff6ff' : '#ffffff',
                       cursor: 'pointer',
-                      transition: 'all 0.15s ease'
                     }}
                   >
                     {isChecked ? <CheckSquare size={15} color="#2563eb" /> : <Square size={15} color="#cbd5e1" />}
@@ -2196,7 +2676,7 @@ export default function Step4Curriculum(props: Props) {
                       {reg.code}
                     </span>
                     <span style={{ fontSize: '0.78rem', fontWeight: 400, color: '#1e293b' }}>
-                      {reg.name} ({reg.defaultSlots}W) {reg.isParallel ? `[Selari: ${reg.parallelSyncKey}]` : ''}
+                      {reg.name} ({reg.defaultSlots}W)
                     </span>
                   </div>
                 );
@@ -2216,18 +2696,10 @@ export default function Step4Curriculum(props: Props) {
             </div>
 
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', borderTop: '1px solid #f1f5f9', paddingTop: '0.75rem' }}>
-              <button
-                type="button"
-                onClick={() => setIsBankModalOpen(false)}
-                style={{ padding: '0.4rem 0.9rem', borderRadius: '6px', border: '1px solid #cbd5e1', background: '#ffffff', color: '#475569', fontSize: '0.78rem', fontWeight: 600, cursor: 'pointer' }}
-              >
+              <button type="button" onClick={() => setIsBankModalOpen(false)} style={{ padding: '0.4rem 0.9rem', borderRadius: '6px', border: '1px solid #cbd5e1', background: '#ffffff', color: '#475569', fontSize: '0.78rem', fontWeight: 600, cursor: 'pointer' }}>
                 Batal
               </button>
-              <button
-                type="button"
-                onClick={handleApplyBankSubjects}
-                style={{ padding: '0.4rem 1.15rem', borderRadius: '6px', border: 'none', background: '#2563eb', color: '#ffffff', fontSize: '0.78rem', fontWeight: 700, cursor: 'pointer', boxShadow: '0 2px 4px rgba(37,99,235,0.25)' }}
-              >
+              <button type="button" onClick={handleApplyBankSubjects} style={{ padding: '0.4rem 1.15rem', borderRadius: '6px', border: 'none', background: '#2563eb', color: '#ffffff', fontSize: '0.78rem', fontWeight: 700, cursor: 'pointer' }}>
                 Masukkan Subjek Terpilih
               </button>
             </div>
@@ -2246,18 +2718,10 @@ export default function Step4Curriculum(props: Props) {
                   Pecah Agihan Guru: {activeSplittingDemand.name} ({activeSplittingDemand.weeklySlots} Waktu)
                 </h3>
               </div>
-              <button 
-                type="button" 
-                onClick={() => setSplittingDemandId(null)} 
-                style={{ background: 'none', border: 'none', cursor: 'pointer', padding: '4px' }}
-              >
+              <button type="button" onClick={() => setSplittingDemandId(null)} style={{ background: 'none', border: 'none', cursor: 'pointer', padding: '4px' }}>
                 <X size={16} color="#64748b" />
               </button>
             </div>
-
-            <p style={{ fontSize: '0.78rem', color: '#64748b', marginBottom: '1rem' }}>
-              Tetapkan bilangan waktu bagi setiap guru.
-            </p>
 
             <div style={{ maxHeight: '220px', overflowY: 'auto', marginBottom: '1rem', paddingRight: '4px' }}>
               {modalAllocations.map((alloc, idx) => {
@@ -2271,7 +2735,7 @@ export default function Step4Curriculum(props: Props) {
                       <select
                         value={alloc.teacherId || ''}
                         onChange={(e) => handleUpdateSplitTeacher(idx, e.target.value)}
-                        style={{ width: '100%', padding: '0.35rem 0.5rem', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '0.76rem', fontWeight: 400, backgroundColor: '#ffffff' }}
+                        style={{ width: '100%', padding: '0.35rem 0.5rem', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '0.76rem', backgroundColor: '#ffffff' }}
                       >
                         {teachers.map(t => (
                           <option key={t.id} value={t.id}>
@@ -2287,28 +2751,16 @@ export default function Step4Curriculum(props: Props) {
                           max={activeSplittingDemand.weeklySlots}
                           value={alloc.slots}
                           onChange={(e) => handleUpdateSplitSlot(idx, Number(e.target.value))}
-                          style={{ width: '60px', padding: '0.3rem', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '0.76rem', fontWeight: 400, textAlign: 'center', backgroundColor: '#ffffff' }}
+                          style={{ width: '60px', padding: '0.3rem', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '0.76rem', textAlign: 'center', backgroundColor: '#ffffff' }}
                         />
-                        <span style={{ fontSize: '0.76rem', fontWeight: 400, color: '#334155' }}>W</span>
+                        <span style={{ fontSize: '0.76rem', color: '#334155' }}>W</span>
                       </div>
 
                       {modalAllocations.length > 1 && (
                         <button
                           type="button"
                           onClick={() => handleDeleteSplitRow(idx)}
-                          title="Padam guru ini dari agihan"
-                          style={{ 
-                            background: '#fef2f2', 
-                            border: '1px solid #fecaca', 
-                            color: '#dc2626', 
-                            cursor: 'pointer', 
-                            padding: '5px', 
-                            borderRadius: '6px',
-                            display: 'flex', 
-                            alignItems: 'center', 
-                            justifyContent: 'center', 
-                            transition: 'all 0.15s ease'
-                          }}
+                          style={{ background: '#fef2f2', border: '1px solid #fecaca', color: '#dc2626', cursor: 'pointer', padding: '5px', borderRadius: '6px', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
                         >
                           <Trash2 size={14} />
                         </button>
@@ -2344,44 +2796,22 @@ export default function Step4Curriculum(props: Props) {
                   {modalAllocatedTotal} / {activeSplittingDemand.weeklySlots} Waktu
                 </div>
               </div>
-
-              {!isModalAllocationValid && (
-                <div style={{ fontSize: '0.78rem', color: '#b91c1c', textAlign: 'right', fontWeight: 700 }}>
-                  {modalAllocatedTotal > activeSplittingDemand.weeklySlots
-                    ? `Terlebih ${modalAllocatedTotal - activeSplittingDemand.weeklySlots} Waktu`
-                    : `Kurang ${activeSplittingDemand.weeklySlots - modalAllocatedTotal} Waktu`}
-                </div>
-              )}
             </div>
 
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderTop: '1px solid #f1f5f9', paddingTop: '0.75rem', flexWrap: 'wrap', gap: '0.5rem' }}>
               <div style={{ display: 'flex', gap: '6px' }}>
-                <button
-                  type="button"
-                  onClick={handleAddSplitRow}
-                  style={{ fontSize: '0.74rem', background: '#f8fafc', border: '1px solid #cbd5e1', padding: '0.35rem 0.75rem', borderRadius: '6px', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px', fontWeight: 700, color: '#334155' }}
-                >
+                <button type="button" onClick={handleAddSplitRow} style={{ fontSize: '0.74rem', background: '#f8fafc', border: '1px solid #cbd5e1', padding: '0.35rem 0.75rem', borderRadius: '6px', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px', fontWeight: 700, color: '#334155' }}>
                   <UserPlus size={13} /> Tambah Guru
                 </button>
-
                 {modalAllocations.length > 1 && (
-                  <button
-                    type="button"
-                    onClick={handleResetToSingleTeacher}
-                    title="Padam semua pecahan dan jadikan guru tunggal semula"
-                    style={{ fontSize: '0.74rem', background: '#fff7ed', border: '1px solid #fed7aa', padding: '0.35rem 0.65rem', borderRadius: '6px', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px', fontWeight: 700, color: '#c2410c' }}
-                  >
+                  <button type="button" onClick={handleResetToSingleTeacher} style={{ fontSize: '0.74rem', background: '#fff7ed', border: '1px solid #fed7aa', padding: '0.35rem 0.65rem', borderRadius: '6px', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px', fontWeight: 700, color: '#c2410c' }}>
                     <RotateCcw size={13} /> Reset Guru Tunggal
                   </button>
                 )}
               </div>
 
               <div style={{ display: 'flex', gap: '0.45rem' }}>
-                <button
-                  type="button"
-                  onClick={() => setSplittingDemandId(null)}
-                  style={{ padding: '0.4rem 0.9rem', borderRadius: '6px', border: '1px solid #cbd5e1', background: '#ffffff', color: '#475569', fontSize: '0.78rem', fontWeight: 600, cursor: 'pointer' }}
-                >
+                <button type="button" onClick={() => setSplittingDemandId(null)} style={{ padding: '0.4rem 0.9rem', borderRadius: '6px', border: '1px solid #cbd5e1', background: '#ffffff', color: '#475569', fontSize: '0.78rem', fontWeight: 600, cursor: 'pointer' }}>
                   Batal
                 </button>
                 <button
@@ -2398,7 +2828,6 @@ export default function Step4Curriculum(props: Props) {
                     fontWeight: 700,
                     cursor: isModalAllocationValid ? 'pointer' : 'not-allowed',
                     opacity: isModalAllocationValid ? 1 : 0.5,
-                    boxShadow: isModalAllocationValid ? '0 2px 4px rgba(37,99,235,0.25)' : 'none'
                   }}
                 >
                   Simpan Agihan

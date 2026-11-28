@@ -17,7 +17,6 @@ import {
   TimetableEntry 
 } from '@/types/timetable';
 
-// Import komponen wizard mengikut nama fail sebenar
 import Step1SchoolType from '@/components/wizard/Step1SchoolType';
 import Step2TimeGrid from '@/components/wizard/Step2TimeGrid';
 import Step3Resources from '@/components/wizard/Step3Resources';
@@ -28,12 +27,21 @@ import Step7Calendar from '@/components/wizard/Step7Calendar';
 
 import { Loader2 } from 'lucide-react';
 
+function getSavedFreeMatrixConfig() {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = localStorage.getItem('timetable_free_matrix_config');
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
 export default function WizardPage() {
   const [currentStep, setCurrentStep] = useState(1);
   const [isLoading, setIsLoading] = useState(true);
   const [isSavingStep, setIsSavingStep] = useState(false);
 
-  // 1. STATE BERSIH DENGAN NILAI LALAI PROFIL (Menyokong 'code' & 'schoolCode')
   const [schoolProfile, setSchoolProfile] = useState<any>({
     schoolName: '',
     schoolCode: '',
@@ -63,12 +71,12 @@ export default function WizardPage() {
   const [classes, setClasses] = useState<ClassCohortConfig[]>([]);
   const [timetableEntries, setTimetableEntries] = useState<TimetableEntry[]>([]);
 
-  // 2. MUAT TURUN DATA SEBENAR DARI SUPABASE
   useEffect(() => {
     async function loadDatabaseData() {
       setIsLoading(true);
       try {
-        // A. Ambil Profil Sekolah & Tetapan Grid
+        const savedFreeMatrix = getSavedFreeMatrixConfig();
+
         const { data: profileData, error: profileErr } = await supabase
           .from('school_profiles')
           .select('*')
@@ -91,10 +99,18 @@ export default function WizardPage() {
             sessionStructure: profileData.session_structure || 'SINGLE_SESSION',
           });
 
+          const isFreeActive = Boolean(savedFreeMatrix?.enabled);
+
           setTimeGridConfig({
-            totalDailySlots: profileData.total_daily_slots ?? 10,
-            slotDurationMinutes: profileData.slot_duration_minutes ?? 30,
-            morningStartTime: profileData.morning_start_time || '07:30',
+            totalDailySlots: isFreeActive
+              ? (savedFreeMatrix.slotsPerDay ?? 16)
+              : (profileData.total_daily_slots ?? 10),
+            slotDurationMinutes: isFreeActive
+              ? (savedFreeMatrix.slotDurationMinutes ?? 30)
+              : (profileData.slot_duration_minutes ?? 30),
+            morningStartTime: isFreeActive
+              ? (savedFreeMatrix.startTime || '08:30')
+              : (profileData.morning_start_time || '07:30'),
             recessMode: profileData.recess_mode || 'SINGLE',
             recessGroup1Slot: profileData.recess_group1_slot ?? 5,
             recessGroup2Slot: profileData.recess_group2_slot ?? 6,
@@ -102,10 +118,29 @@ export default function WizardPage() {
             maxConsecutiveSlots: profileData.max_consecutive_slots ?? 3,
             fridayMaxSlots: profileData.friday_max_slots ?? 2,
             cocurricularConfig: profileData.cocurricular_config || { enabled: true, day: 3, startSlot: 8, slotCount: 2 },
-          });
+            ...(savedFreeMatrix
+              ? {
+                  isFreeMatrixMode: isFreeActive,
+                  customMatrixConfig: savedFreeMatrix,
+                }
+              : {}),
+          } as any);
+        } else if (savedFreeMatrix) {
+          const isFreeActive = Boolean(savedFreeMatrix?.enabled);
+          setTimeGridConfig((prev: any) => ({
+            ...prev,
+            ...(isFreeActive
+              ? {
+                  totalDailySlots: savedFreeMatrix.slotsPerDay ?? prev.totalDailySlots,
+                  slotDurationMinutes: savedFreeMatrix.slotDurationMinutes ?? prev.slotDurationMinutes,
+                  morningStartTime: savedFreeMatrix.startTime || prev.morningStartTime,
+                }
+              : {}),
+            isFreeMatrixMode: isFreeActive,
+            customMatrixConfig: savedFreeMatrix,
+          }));
         }
 
-        // B. Ambil Senarai Guru
         const { data: teachersData, error: teacherErr } = await supabase
           .from('teachers')
           .select('*')
@@ -125,7 +160,6 @@ export default function WizardPage() {
           })));
         }
 
-        // C. Ambil Senarai Bilik
         const { data: roomsData, error: roomErr } = await supabase
           .from('rooms')
           .select('*')
@@ -141,7 +175,6 @@ export default function WizardPage() {
           })));
         }
 
-        // D. Ambil Senarai Kelas Bersama Demands Subjek
         const { data: classesData, error: classErr } = await supabase
           .from('classes')
           .select(`
@@ -211,7 +244,6 @@ export default function WizardPage() {
   return (
     <main style={{ minHeight: '100vh', background: '#f1f5f9', position: 'relative' }}>
       
-      {/* OVERLAY INDIKATOR PENYIMPANAN SUPABASE */}
       {isSavingStep && (
         <div style={{
           position: 'fixed',
@@ -241,7 +273,7 @@ export default function WizardPage() {
         </div>
       )}
 
-      {/* LANGKAH 1: PROFIL & JENIS SEKOLAH (DENGAN PROP ONCHANGE LENGKAP) */}
+      {/* LANGKAH 1 */}
       {currentStep === 1 && (
         <Step1SchoolType
           data={schoolProfile}
@@ -276,16 +308,17 @@ export default function WizardPage() {
         />
       )}
 
-      {/* LANGKAH 2: STRUKTUR MASA & GRID WAKTU */}
+      {/* LANGKAH 2 */}
       {currentStep === 2 && (
         <Step2TimeGrid
           data={timeGridConfig}
-          gridConfig={timeGridConfig}
-          setGridConfig={setTimeGridConfig}
-          timeGridConfig={timeGridConfig}
-          setTimeGridConfig={setTimeGridConfig}
-          schoolType={schoolProfile}
-          stateGroup={schoolProfile.stateGroup}
+          classes={classes}
+          schoolType={schoolProfile?.schoolType || 'PRIMARY_KSSR'}
+          sessionStructure={schoolProfile?.sessionStructure || 'SINGLE_SESSION'}
+          stateGroup={schoolProfile?.stateGroup || 'GROUP_B'}
+          onUpdateProfile={(updated: any) => {
+            setSchoolProfile((prev: any) => ({ ...prev, ...updated }));
+          }}
           onChange={(updated: any) => {
             setTimeGridConfig((prev: any) => ({ ...prev, ...updated }));
           }}
@@ -306,7 +339,7 @@ export default function WizardPage() {
         />
       )}
 
-      {/* LANGKAH 3: SUMBER (GURU & BILIK) */}
+      {/* LANGKAH 3 */}
       {currentStep === 3 && (
         <Step3Resources
           teachers={teachers}
@@ -333,7 +366,7 @@ export default function WizardPage() {
         />
       )}
 
-      {/* LANGKAH 4: KURIKULUM & DEMANDS KELAS */}
+      {/* LANGKAH 4 */}
       {currentStep === 4 && (
         <Step4Curriculum
           classes={classes}
@@ -361,7 +394,7 @@ export default function WizardPage() {
         />
       )}
 
-      {/* LANGKAH 5: ENJIN PENJANA AI-CSP */}
+      {/* LANGKAH 5 */}
       {currentStep === 5 && (
         <Step5Solver
           teachers={teachers}
@@ -378,7 +411,7 @@ export default function WizardPage() {
         />
       )}
 
-      {/* LANGKAH 6: MASTER GRID JADUAL WAKTU */}
+      {/* LANGKAH 6 */}
       {currentStep === 6 && (
         <Step6MasterGrid
           entries={timetableEntries}
@@ -392,7 +425,7 @@ export default function WizardPage() {
         />
       )}
 
-      {/* (PILIHAN) LANGKAH 7: KALENDAR / TAKWIM */}
+      {/* LANGKAH 7 */}
       {currentStep === 7 && (
         <Step7Calendar
           entries={timetableEntries}

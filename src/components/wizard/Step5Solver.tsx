@@ -8,7 +8,8 @@ import {
   ClassCohortConfig, 
   TimeGridConfigState, 
   TimetableEntry,
-  SubjectDemandFormItem 
+  SubjectDemandFormItem,
+  AcademicStage
 } from '@/types/timetable';
 import styles from './Step5Solver.module.css';
 import { 
@@ -19,16 +20,47 @@ import {
   Check, 
   UserCheck, 
   Layers, 
-  Users, 
   Clock, 
   ShieldCheck, 
-  Star, 
-  Link2,
-  AlertCircle,
-  DoorOpen,
+  AlertCircle, 
   Filter,
-  Info
+  Wand2
 } from 'lucide-react';
+
+interface MatrixCellData {
+  type: 'PDP' | 'R1' | 'R2' | 'KOKO' | 'TEMU' | 'OFF';
+  label?: string;
+}
+
+interface CustomFreeMatrixConfig {
+  enabled: boolean;
+  slotsPerDay: number;
+  slotDurationMinutes: number;
+  startTime: string;
+  activeScope?: 'ALL' | 'CLASS';
+  selectedMatrixClassId?: string;
+  cells: Record<string, MatrixCellData>;
+  classCells?: Record<string, Record<string, MatrixCellData>>;
+}
+
+interface TemuSubjectAssignmentConfig {
+  subjectLabel: string;
+  totalMatrixSlots: number;
+  isConcurrentHalaqah: boolean;
+  roomId?: string;
+  allocations: { teacherId: string; slots: number }[];
+}
+
+const getEffectiveMatrixCells = (
+  config: CustomFreeMatrixConfig | null | undefined,
+  classId?: string
+): Record<string, MatrixCellData> => {
+  if (!config) return {};
+  if (classId && config.classCells && config.classCells[classId]) {
+    return config.classCells[classId];
+  }
+  return config.cells || {};
+};
 
 interface Props {
   schoolType?: any;
@@ -47,7 +79,6 @@ interface Props {
   [key: string]: any;
 }
 
-// Bantuan menghuraikan sebarang nilai input kepada angka integer yang sah
 const parseNumericSafe = (val: any, fallback: number = 0): number => {
   if (val === undefined || val === null || val === '') return fallback;
   if (typeof val === 'number') return isNaN(val) ? fallback : val;
@@ -77,6 +108,89 @@ export default function Step5Solver(props: Props) {
   const effectiveGridConfig: TimeGridConfigState = useMemo(() => {
     return props.grid || props.timeGridConfig || props.gridConfig || props.data || ({} as TimeGridConfigState);
   }, [props.grid, props.timeGridConfig, props.gridConfig, props.data]);
+
+  // =========================================================================
+  // BACA KETETAPAN HAD SLOT DARI LANGKAH 4 ("UBAH HAD SLOT")
+  // =========================================================================
+  const customSlotLimits = useMemo(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        const saved = localStorage.getItem('timetable_custom_slot_limits');
+        if (saved) return JSON.parse(saved) as { stage1: number; stage2: number; other: number };
+      } catch {}
+    }
+    return null;
+  }, []);
+
+  // =========================================================================
+  // PENGESANAN LALUAN TERASING: MOD TETAPAN BEBAS (MATRIKS LANGKAH 2)
+  // =========================================================================
+  const freeMatrixConfig: CustomFreeMatrixConfig | null = useMemo(() => {
+    const fromProps = (effectiveGridConfig as any)?.customMatrixConfig;
+    if (fromProps && typeof fromProps === 'object') return fromProps;
+    if (typeof window !== 'undefined') {
+      try {
+        const raw = localStorage.getItem('timetable_free_matrix_config');
+        if (raw) return JSON.parse(raw);
+      } catch {}
+    }
+    return null;
+  }, [effectiveGridConfig]);
+
+  // =========================================================================
+  // BACA AGIHAN GURU & BILIK MASA TEMU (HQ) DARI LANGKAH 4
+  // =========================================================================
+  const temuAssignmentsMap: Record<string, TemuSubjectAssignmentConfig> = useMemo(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        const raw = localStorage.getItem('timetable_temu_assignments');
+        if (raw) return JSON.parse(raw);
+      } catch {}
+    }
+    return {};
+  }, []);
+
+  const isFreeMatrixMode = Boolean(
+    (effectiveGridConfig as any)?.isFreeMatrixMode || freeMatrixConfig?.enabled
+  );
+
+  const freeMatrixSummary = useMemo(() => {
+    if (!isFreeMatrixMode || !freeMatrixConfig) {
+      return { r1: 0, r2: 0, koko: 0, temu: 0, off: 0, pdpAvailable: 0, totalSlots: 0, customClassCount: 0 };
+    }
+    const slotsPerDay = Number(freeMatrixConfig.slotsPerDay) || 16;
+    const customClassKeys = Object.keys(freeMatrixConfig.classCells || {});
+    const baseCells =
+      Object.keys(freeMatrixConfig.cells || {}).length > 0
+        ? freeMatrixConfig.cells
+        : (customClassKeys.length > 0 ? freeMatrixConfig.classCells![customClassKeys[0]] : {});
+
+    let r1 = 0, r2 = 0, koko = 0, temu = 0, off = 0;
+
+    for (let d = 1; d <= 5; d++) {
+      for (let s = 1; s <= slotsPerDay; s++) {
+        const c = baseCells[`${d}_${s}`];
+        if (!c) continue;
+        if (c.type === 'R1') r1++;
+        else if (c.type === 'R2') r2++;
+        else if (c.type === 'KOKO') koko++;
+        else if (c.type === 'TEMU') temu++;
+        else if (c.type === 'OFF') off++;
+      }
+    }
+    const totalSlots = 5 * slotsPerDay;
+    const pdpAvailable = Math.max(0, totalSlots - r1 - r2 - koko - temu - off);
+    return {
+      r1,
+      r2,
+      koko,
+      temu,
+      off,
+      pdpAvailable,
+      totalSlots,
+      customClassCount: customClassKeys.length,
+    };
+  }, [isFreeMatrixMode, freeMatrixConfig]);
 
   const [isSolving, setIsSolving] = useState(false);
   const [solverProgress, setSolverProgress] = useState(0);
@@ -127,14 +241,17 @@ export default function Step5Solver(props: Props) {
   }, [effectiveGridConfig, props]);
 
   const detectedTotalSlots = useMemo(() => {
+    if (isFreeMatrixMode && freeMatrixConfig?.slotsPerDay) {
+      return Number(freeMatrixConfig.slotsPerDay) || 16;
+    }
     const raw = 
       effectiveGridConfig?.totalDailySlots || 
       props.totalDailySlots || 
       (props.gridConfig && props.gridConfig.totalDailySlots);
     return parseNumericSafe(raw, 10);
-  }, [effectiveGridConfig, props]);
+  }, [isFreeMatrixMode, freeMatrixConfig, effectiveGridConfig, props]);
 
-  const isIntegrated13 = detectedTotalSlots >= 13;
+  const isIntegrated13 = !isFreeMatrixMode && detectedTotalSlots >= 13;
 
   const detectedFridayCap = useMemo(() => {
     const raw = 
@@ -153,15 +270,45 @@ export default function Step5Solver(props: Props) {
   }, [effectiveGridConfig, props]);
 
   // =========================================================================
-  // ANALISA KAPASITI MINGGUAN KELAS (MENGESAN PUNCA SEBENAR WAKTU TERCICIR)
+  // ANALISA KAPASITI MINGGUAN KELAS (SELARAS DENGAN MATRIKS INDIVIDU & HAD L4)
   // =========================================================================
   const classCapacityAudit = useMemo(() => {
+    const slotsPerDay = detectedTotalSlots;
+
     return classesState.map(cls => {
+      const clsCells = isFreeMatrixMode ? getEffectiveMatrixCells(freeMatrixConfig, cls.id) : {};
+      const temuLabelsUpper = new Set<string>();
+      let nonPdpCount = 0;
+      let hasKokuInMatrix = false;
+
+      if (isFreeMatrixMode) {
+        for (let d = 1; d <= 5; d++) {
+          for (let s = 1; s <= slotsPerDay; s++) {
+            const c = clsCells[`${d}_${s}`];
+            if (!c || c.type === 'PDP') continue;
+            nonPdpCount++;
+            if (c.type === 'TEMU' && c.label) {
+              temuLabelsUpper.add(String(c.label).trim().toUpperCase());
+            } else if (c.type === 'KOKO') {
+              hasKokuInMatrix = true;
+            }
+          }
+        }
+      }
+
+      const clsPdpAvailable = Math.max(0, 5 * slotsPerDay - nonPdpCount);
+
       let totalAssignedSlots = 0;
       const seenParallel = new Set<string>();
       const subjectCountMap = new Map<string, number>();
 
       (cls.demands || []).forEach(d => {
+        if (isFreeMatrixMode && temuLabelsUpper.has(d.code.trim().toUpperCase())) {
+          return;
+        }
+        if (isFreeMatrixMode && hasKokuInMatrix && d.code.trim().toUpperCase() === 'KOKU') {
+          return;
+        }
         if (d.isParallel && d.parallelSyncKey) {
           if (!seenParallel.has(d.parallelSyncKey)) {
             totalAssignedSlots += Number(d.weeklySlots) || 0;
@@ -173,7 +320,23 @@ export default function Step5Solver(props: Props) {
         subjectCountMap.set(d.code, (subjectCountMap.get(d.code) || 0) + 1);
       });
 
-      const maxGridCapacity = cls.academicStage === 'STAGE_1' ? 44 : (cls.academicStage === 'STAGE_2' ? 47 : 54);
+      const normalizedStage: AcademicStage =
+        cls.academicStage === 'STAGE_1' || cls.academicStage === 'STAGE_2'
+          ? cls.academicStage
+          : ((Number(cls.yearLevel ?? cls.gradeLevel ?? 1) <= 3) ? 'STAGE_1' : 'STAGE_2');
+
+      const stageLimitFromStep4 = customSlotLimits
+        ? (normalizedStage === 'STAGE_1'
+            ? Number(customSlotLimits.stage1)
+            : normalizedStage === 'STAGE_2'
+            ? Number(customSlotLimits.stage2)
+            : Number(customSlotLimits.other))
+        : (normalizedStage === 'STAGE_1' ? 44 : (normalizedStage === 'STAGE_2' ? 47 : 54));
+
+      const maxGridCapacity = customSlotLimits
+        ? stageLimitFromStep4
+        : (isFreeMatrixMode ? clsPdpAvailable : stageLimitFromStep4);
+
       const isOverloaded = totalAssignedSlots > maxGridCapacity;
       const overloadCount = Math.max(0, totalAssignedSlots - maxGridCapacity);
       const duplicateCodes = Array.from(subjectCountMap.entries()).filter(([_, cnt]) => cnt > 1).map(([cd]) => cd);
@@ -187,22 +350,67 @@ export default function Step5Solver(props: Props) {
         duplicateCodes,
       };
     });
-  }, [classesState]);
+  }, [classesState, isFreeMatrixMode, freeMatrixConfig, detectedTotalSlots, customSlotLimits]);
 
   const overloadedClasses = useMemo(() => {
     return classCapacityAudit.filter(c => c.isOverloaded);
   }, [classCapacityAudit]);
 
+  // =========================================================================
+  // AUDIT BEBAN GURU (TERMASUK TOLAKAN KUOTA MASA TEMU / HQ)
+  // =========================================================================
   const teacherAuditList = useMemo(() => {
+    const temuLoadByTeacher = new Map<string, number>();
+
+    if (isFreeMatrixMode && freeMatrixConfig) {
+      const concurrentMax = new Map<string, number>();
+
+      classesState.forEach(cls => {
+        const clsCells = getEffectiveMatrixCells(freeMatrixConfig, cls.id);
+        const temuSet = new Set<string>();
+        Object.values(clsCells).forEach(c => {
+          if (c?.type === 'TEMU') {
+            const lbl = (c.label || 'TEMU').trim().toUpperCase();
+            if (lbl !== 'PH' && lbl !== 'PERH') temuSet.add(lbl);
+          }
+        });
+
+        temuSet.forEach(upperLabel => {
+          const cfg = temuAssignmentsMap[`${cls.id}__${upperLabel}`];
+          if (!cfg || !cfg.allocations) return;
+
+          cfg.allocations.forEach(alloc => {
+            if (!alloc.teacherId || !alloc.slots) return;
+            const cId = getTeacherCanonical(alloc.teacherId);
+            const w = Number(alloc.slots) || 0;
+            if (cfg.isConcurrentHalaqah) {
+              const key = `${cId}__${upperLabel}`;
+              concurrentMax.set(key, Math.max(concurrentMax.get(key) || 0, w));
+            } else {
+              temuLoadByTeacher.set(cId, (temuLoadByTeacher.get(cId) || 0) + w);
+            }
+          });
+        });
+      });
+
+      concurrentMax.forEach((w, key) => {
+        const cId = key.split('__')[0];
+        temuLoadByTeacher.set(cId, (temuLoadByTeacher.get(cId) || 0) + w);
+      });
+    }
+
     return teachers.map(t => {
       const isTeacherCK = isLeaveRole(t.role as string) || Boolean(t.isSpecialLeave) || t.maxWeeklySlots === 0;
+      const cId = getTeacherCanonical(t.id);
 
-      let totalAssigned = 0;
+      const temuAssigned = temuLoadByTeacher.get(cId) || 0;
+      let totalAssigned = temuAssigned;
+
       classesState.forEach(c => {
         if (c.demands && Array.isArray(c.demands)) {
           c.demands.forEach(d => {
             if (d.code === 'PERH') return;
-            if (d.code === 'KOKU') return; // JANGAN KIRA KOKU DUA KALI KE DALAM BEBAN TUGASAN
+            if (d.code === 'KOKU') return;
 
             if (d.teacherAllocations && d.teacherAllocations.length > 1) {
               const myAlloc = d.teacherAllocations.find(a => a.teacherId === t.id || a.teacherId === t.code);
@@ -221,6 +429,7 @@ export default function Step5Solver(props: Props) {
       return {
         ...t,
         isTeacherCK,
+        temuAssigned,
         totalAssigned,
         maxLimit,
         dailyAvg: (totalAssigned / 5).toFixed(1),
@@ -228,14 +437,14 @@ export default function Step5Solver(props: Props) {
         isCkWithSubjects,
       };
     });
-  }, [teachers, classesState]);
+  }, [teachers, classesState, isFreeMatrixMode, freeMatrixConfig, temuAssignmentsMap]);
 
   const unassignedDemandsCount = useMemo(() => {
     let count = 0;
     classesState.forEach(c => {
       c.demands?.forEach(d => {
         if (d.code === 'PERH') return;
-        if (d.code === 'KOKU') return; // Kecualikan KOKU
+        if (d.code === 'KOKU') return;
         if (d.teacherAllocations && d.teacherAllocations.length > 1) {
           const hasMissing = d.teacherAllocations.some(a => !a.teacherId);
           if (hasMissing) count++;
@@ -334,14 +543,16 @@ export default function Step5Solver(props: Props) {
 
       const recess1Slot = effectiveGridConfig?.recessGroup1Slot || 5;
       const lunchPrayerSlot = isIntegrated13 ? (Number(effectiveGridConfig?.lunchPrayerSlot) || 11) : null;
-      const lastSlotOfDay = slotsPerDay;
 
       const timetableMap = new Map<string, TimetableEntry[]>();
       const teacherOccupiedMap = new Set<string>();
+      const halaqahOccupiedMap = new Set<string>();
       const roomOccupancyMap = new Map<string, string[]>();
+      // Kunci mutlak bilik untuk Masa Temu (HQ) supaya tiada subjek/kelas lain boleh menumpang bilik tersebut
+      const lockedTemuRoomSlots = new Set<string>();
 
       const maxConsecutive = detectedMaxConsecutive;
-      const effectiveFridayLimit = Math.max(detectedFridayCap, 5);
+      const effectiveFridayLimit = isFreeMatrixMode ? slotsPerDay : Math.max(detectedFridayCap, 5);
 
       const kokuCfg = effectiveGridConfig?.cocurricularConfig;
       const isKokuEnabled = Boolean(kokuCfg?.enabled);
@@ -359,11 +570,8 @@ export default function Step5Solver(props: Props) {
         ? classesState.filter(checkIsClassComplete)
         : classesState;
 
-      // 1. KUNCI PERHIMPUNAN RASMI
-      classesToProcess.forEach(cls => {
-        const perhDemand = cls.demands?.find(d => d.code === 'PERH');
-        const perhDay = (perhDemand?.allowedDays && perhDemand.allowedDays.length > 0) ? Number(perhDemand.allowedDays[0]) : 1;
-
+      // Helper untuk menyelesaikan bilik Perhimpunan Rasmi daripada tetapan Langkah 4
+      const resolvePerhimpunanRoomId = (cls: ClassCohortConfig, perhDemand?: SubjectDemandFormItem) => {
         let perhRoomId = cls.homeroomId || null;
         if (perhDemand?.roomId) {
           perhRoomId = perhDemand.roomId;
@@ -374,72 +582,311 @@ export default function Step5Solver(props: Props) {
           const field = rooms.find(r => r.roomType === 'FIELD' || r.name.toLowerCase().includes('padang') || r.name.toLowerCase().includes('dataran'));
           if (field) perhRoomId = field.id;
         }
+        return perhRoomId;
+      };
 
-        const timeSlotId = `d${perhDay}_s1`;
-        const entry: TimetableEntry = {
-          id: `entry_${cls.id}_${timeSlotId}_perh`,
-          timetableId: 'master',
-          classId: cls.id,
-          timeSlotId: timeSlotId,
-          subjectId: 'PERH',
-          teacherId: 'ALL_TEACHERS',
-          roomId: perhRoomId,
-          blockInstanceId: `blk_perh_${Date.now()}`,
-          isLocked: true,
-        };
-
-        generatedEntries.push(entry);
-        timetableMap.set(`${cls.id}_${timeSlotId}`, [entry]);
-      });
-
-      // 2. KUNCI KOKURIKULUM (DAN ELAK DUPLIKASI KOKU DARI LANGKAH 4)
-      if (isKokuEnabled) {
+      // Helper untuk mengunci Perhimpunan Rasmi (PERH) daripada Langkah 4
+      const lockPerhimpunanForClasses = (alreadyLockedInMatrixByClass?: Map<string, Set<string>>) => {
         classesToProcess.forEach(cls => {
-          const kokuDemand = cls.demands?.find(d => d.code === 'KOKU');
-          const kokuTeacher = kokuDemand?.assignedTeacherId || 'ALL_TEACHERS';
+          const perhDemand = cls.demands?.find(d => d.code === 'PERH');
+          const perhRoomId = resolvePerhimpunanRoomId(cls, perhDemand);
 
-          for (let s = kokuStart; s < (kokuStart + kokuCount); s++) {
-            const kokuEntry: TimetableEntry = {
-              id: `entry_${cls.id}_d${kokuDay}_s${s}_koku`,
-              timetableId: 'master',
-              classId: cls.id,
-              timeSlotId: `d${kokuDay}_s${s}`,
-              subjectId: 'KOKU',
-              teacherId: kokuTeacher,
-              roomId: null,
-              blockInstanceId: `blk_koku_${cls.id}`,
-              isLocked: true,
-              isCocurricular: true,
-            };
-            generatedEntries.push(kokuEntry);
-            timetableMap.set(`${cls.id}_d${kokuDay}_s${s}`, [kokuEntry]);
+          const lockedSet = alreadyLockedInMatrixByClass?.get(cls.id);
+          if (lockedSet && (lockedSet.has('PERH') || lockedSet.has('PH'))) {
+            generatedEntries.forEach(en => {
+              if (en.classId === cls.id && (en.subjectId === 'PERH' || en.subjectId === 'PH')) {
+                en.roomId = perhRoomId;
+              }
+            });
+            return;
           }
-        });
-      }
 
-      // 3. KUNCI REHAT 2 / SOLAT ZOHOR
-      if (isIntegrated13 && lunchPrayerSlot) {
-        classesToProcess.forEach(cls => {
-          for (const day of [1, 2, 3, 4]) {
-            const zohorEntry: TimetableEntry = {
-              id: `entry_${cls.id}_d${day}_s${lunchPrayerSlot}_zohor`,
+          const perhDay = (perhDemand?.allowedDays && perhDemand.allowedDays.length > 0)
+            ? Number(perhDemand.allowedDays[0])
+            : 1;
+          const perhSlotsNeeded = Math.max(1, Number(perhDemand?.weeklySlots) || 1);
+
+          let placedCount = 0;
+          for (let s = 1; s <= slotsPerDay && placedCount < perhSlotsNeeded; s++) {
+            const timeSlotId = `d${perhDay}_s${s}`;
+            if (timetableMap.has(`${cls.id}_${timeSlotId}`)) continue;
+
+            const entry: TimetableEntry = {
+              id: `entry_${cls.id}_${timeSlotId}_perh`,
               timetableId: 'master',
               classId: cls.id,
-              timeSlotId: `d${day}_s${lunchPrayerSlot}`,
-              subjectId: 'SOLAT_ZOHOR',
+              timeSlotId,
+              subjectId: 'PERH',
               teacherId: 'ALL_TEACHERS',
-              roomId: rooms.find(r => r.roomType === 'SURAU')?.id || null,
-              blockInstanceId: `blk_zohor_${cls.id}`,
+              roomId: perhRoomId,
+              blockInstanceId: `blk_perh_${cls.id}_${perhDay}`,
               isLocked: true,
             };
-            generatedEntries.push(zohorEntry);
-            timetableMap.set(`${cls.id}_d${day}_s${lunchPrayerSlot}`, [zohorEntry]);
+
+            generatedEntries.push(entry);
+            timetableMap.set(`${cls.id}_${timeSlotId}`, [entry]);
+            placedCount++;
           }
         });
+      };
+
+      const lockedTemuCodesByClass = new Map<string, Set<string>>();
+
+      // =====================================================================
+      // CABANG 1: MOD TETAPAN BEBAS (MATRIKS INDIVIDU + GURU & BILIK HQ)
+      // =====================================================================
+      if (isFreeMatrixMode && freeMatrixConfig) {
+        classesToProcess.forEach(cls => {
+          const cells = getEffectiveMatrixCells(freeMatrixConfig, cls.id);
+          const lockedCodes = new Set<string>();
+          lockedTemuCodesByClass.set(cls.id, lockedCodes);
+
+          const temuCoordsByUpperLabel = new Map<string, Array<{ day: number; s: number; rawLabel: string }>>();
+
+          for (let day = 1; day <= 5; day++) {
+            for (let s = 1; s <= slotsPerDay; s++) {
+              const cell = cells[`${day}_${s}`];
+              if (!cell || cell.type === 'PDP') continue;
+
+              const timeSlotId = `d${day}_s${s}`;
+
+              if (cell.type === 'R1' || cell.type === 'R2') {
+                const entry: any = {
+                  id: `entry_${cls.id}_${timeSlotId}_${cell.type.toLowerCase()}`,
+                  timetableId: 'master',
+                  classId: cls.id,
+                  timeSlotId,
+                  subjectId: cell.type,
+                  customLabel: cell.label || cell.type,
+                  teacherId: 'ALL_TEACHERS',
+                  roomId: null,
+                  blockInstanceId: `blk_${cell.type}_${cls.id}_${day}`,
+                  isLocked: true,
+                  isRecess: true,
+                };
+                generatedEntries.push(entry);
+                timetableMap.set(`${cls.id}_${timeSlotId}`, [entry]);
+              } else if (cell.type === 'KOKO') {
+                const kokuDemand = cls.demands?.find(d => d.code === 'KOKU');
+                const kokuTeacher = kokuDemand?.assignedTeacherId || 'ALL_TEACHERS';
+                const entry: any = {
+                  id: `entry_${cls.id}_${timeSlotId}_koku_free`,
+                  timetableId: 'master',
+                  classId: cls.id,
+                  timeSlotId,
+                  subjectId: 'KOKU',
+                  customLabel: cell.label || 'Kokurikulum',
+                  teacherId: kokuTeacher,
+                  roomId: null,
+                  blockInstanceId: `blk_koku_free_${cls.id}_${day}`,
+                  isLocked: true,
+                  isCocurricular: true,
+                };
+                generatedEntries.push(entry);
+                timetableMap.set(`${cls.id}_${timeSlotId}`, [entry]);
+              } else if (cell.type === 'OFF') {
+                const entry: any = {
+                  id: `entry_${cls.id}_${timeSlotId}_off`,
+                  timetableId: 'master',
+                  classId: cls.id,
+                  timeSlotId,
+                  subjectId: 'BERSURAI',
+                  customLabel: cell.label || 'TAMAT',
+                  teacherId: 'ALL_TEACHERS',
+                  roomId: null,
+                  blockInstanceId: `blk_off_${cls.id}_${day}`,
+                  isLocked: true,
+                };
+                generatedEntries.push(entry);
+                timetableMap.set(`${cls.id}_${timeSlotId}`, [entry]);
+              } else if (cell.type === 'TEMU') {
+                const rawLabel = (cell.label || 'TEMU').trim();
+                const upperLabel = rawLabel.toUpperCase();
+                if (!temuCoordsByUpperLabel.has(upperLabel)) {
+                  temuCoordsByUpperLabel.set(upperLabel, []);
+                }
+                temuCoordsByUpperLabel.get(upperLabel)!.push({ day, s, rawLabel });
+              }
+            }
+          }
+
+          // Proses setiap subjek Masa Temu (cth: HQ, PH) dan ikat guru + bilik yang ditetapkan di Langkah 4
+          temuCoordsByUpperLabel.forEach((coords, upperLabel) => {
+            const rawLabel = coords[0]?.rawLabel || upperLabel;
+            const step4TemuCfg = temuAssignmentsMap[`${cls.id}__${upperLabel}`];
+            const matchedDemand = cls.demands?.find(
+              d =>
+                d.code.trim().toUpperCase() === upperLabel ||
+                (d.name && d.name.trim().toUpperCase() === upperLabel)
+            );
+
+            const resolvedSubjectCode = matchedDemand ? matchedDemand.code : upperLabel;
+            lockedCodes.add(resolvedSubjectCode.toUpperCase());
+            lockedCodes.add(upperLabel);
+
+            const isConcurrent = Boolean(step4TemuCfg?.isConcurrentHalaqah);
+            const resolvedTemuRoomId = step4TemuCfg?.roomId
+              ? step4TemuCfg.roomId
+              : (matchedDemand?.roomId || cls.homeroomId || null);
+
+            const teacherRemainingQuota: Array<{ teacherId: string; rem: number }> = [];
+            if (step4TemuCfg && step4TemuCfg.allocations && step4TemuCfg.allocations.length > 0) {
+              step4TemuCfg.allocations.forEach(a => {
+                if (a.teacherId && a.slots > 0) {
+                  teacherRemainingQuota.push({ teacherId: a.teacherId, rem: Number(a.slots) });
+                }
+              });
+            } else if (matchedDemand) {
+              if (matchedDemand.teacherAllocations && matchedDemand.teacherAllocations.length > 1) {
+                matchedDemand.teacherAllocations.forEach(a => {
+                  if (a.teacherId) teacherRemainingQuota.push({ teacherId: a.teacherId, rem: Number(a.slots) || coords.length });
+                });
+              } else if (matchedDemand.assignedTeacherId) {
+                teacherRemainingQuota.push({ teacherId: matchedDemand.assignedTeacherId, rem: coords.length });
+              }
+            }
+
+            coords.forEach(({ day, s }) => {
+              const timeSlotId = `d${day}_s${s}`;
+              const slotEntries: TimetableEntry[] = [];
+
+              const activeTeachersForSlot: string[] = [];
+              teacherRemainingQuota.forEach(tr => {
+                if (tr.rem <= 0) return;
+                const cId = getTeacherCanonical(tr.teacherId);
+                if (!isConcurrent && teacherOccupiedMap.has(`${cId}_${timeSlotId}`)) {
+                  return;
+                }
+                activeTeachersForSlot.push(tr.teacherId);
+                tr.rem -= 1;
+              });
+
+              if (activeTeachersForSlot.length === 0) {
+                const entry: any = {
+                  id: `entry_${cls.id}_${timeSlotId}_temu`,
+                  timetableId: 'master',
+                  classId: cls.id,
+                  timeSlotId,
+                  subjectId: resolvedSubjectCode,
+                  customLabel: rawLabel,
+                  teacherId: 'ALL_TEACHERS',
+                  roomId: resolvedTemuRoomId,
+                  blockInstanceId: `blk_temu_${cls.id}_${day}_${s}`,
+                  isLocked: true,
+                };
+                generatedEntries.push(entry);
+                slotEntries.push(entry);
+              } else {
+                activeTeachersForSlot.forEach((tid, idx) => {
+                  const cId = getTeacherCanonical(tid);
+                  const entry: any = {
+                    id: `entry_${cls.id}_${timeSlotId}_temu_${idx}`,
+                    timetableId: 'master',
+                    classId: cls.id,
+                    timeSlotId,
+                    subjectId: resolvedSubjectCode,
+                    customLabel: rawLabel,
+                    teacherId: tid,
+                    roomId: resolvedTemuRoomId,
+                    blockInstanceId: `blk_temu_${cls.id}_${day}_${s}`,
+                    isLocked: true,
+                    isParallel: activeTeachersForSlot.length > 1,
+                  };
+                  generatedEntries.push(entry);
+                  slotEntries.push(entry);
+
+                  if (isConcurrent) {
+                    halaqahOccupiedMap.add(`${cId}_${timeSlotId}`);
+                  } else {
+                    teacherOccupiedMap.add(`${cId}_${timeSlotId}`);
+                  }
+                });
+              }
+
+              // Kunci bilik fizikal bagi HQ supaya subjek/kelas lain tidak boleh bertembung dalam bilik yang sama
+              if (resolvedTemuRoomId) {
+                const rSlotKey = `${resolvedTemuRoomId}_${timeSlotId}`;
+                lockedTemuRoomSlots.add(rSlotKey);
+                const occ = roomOccupancyMap.get(rSlotKey) || [];
+                if (!occ.includes(cls.id)) {
+                  occ.push(cls.id);
+                  roomOccupancyMap.set(rSlotKey, occ);
+                }
+              }
+
+              timetableMap.set(`${cls.id}_${timeSlotId}`, slotEntries);
+            });
+          });
+        });
+
+        lockPerhimpunanForClasses(lockedTemuCodesByClass);
+      } else {
+        // =====================================================================
+        // CABANG 2: MOD STANDARD (ALIRAN ASAL 100% TIDAK DIUBAH)
+        // =====================================================================
+        lockPerhimpunanForClasses();
+
+        if (isKokuEnabled) {
+          classesToProcess.forEach(cls => {
+            const kokuDemand = cls.demands?.find(d => d.code === 'KOKU');
+            const kokuTeacher = kokuDemand?.assignedTeacherId || 'ALL_TEACHERS';
+
+            for (let s = kokuStart; s < (kokuStart + kokuCount); s++) {
+              const kokuEntry: TimetableEntry = {
+                id: `entry_${cls.id}_d${kokuDay}_s${s}_koku`,
+                timetableId: 'master',
+                classId: cls.id,
+                timeSlotId: `d${kokuDay}_s${s}`,
+                subjectId: 'KOKU',
+                teacherId: kokuTeacher,
+                roomId: null,
+                blockInstanceId: `blk_koku_${cls.id}`,
+                isLocked: true,
+                isCocurricular: true,
+              };
+              generatedEntries.push(kokuEntry);
+              timetableMap.set(`${cls.id}_d${kokuDay}_s${s}`, [kokuEntry]);
+            }
+          });
+        }
+
+        if (isIntegrated13 && lunchPrayerSlot) {
+          classesToProcess.forEach(cls => {
+            for (const day of [1, 2, 3, 4]) {
+              const zohorEntry: TimetableEntry = {
+                id: `entry_${cls.id}_d${day}_s${lunchPrayerSlot}_zohor`,
+                timetableId: 'master',
+                classId: cls.id,
+                timeSlotId: `d${day}_s${lunchPrayerSlot}`,
+                subjectId: 'SOLAT_ZOHOR',
+                teacherId: 'ALL_TEACHERS',
+                roomId: rooms.find(r => r.roomType === 'SURAU')?.id || null,
+                blockInstanceId: `blk_zohor_${cls.id}`,
+                isLocked: true,
+              };
+              generatedEntries.push(zohorEntry);
+              timetableMap.set(`${cls.id}_d${day}_s${lunchPrayerSlot}`, [zohorEntry]);
+            }
+          });
+        }
       }
+
+      const isTeacherBusyAt = (cId: string, timeSlotId: string) => {
+        return teacherOccupiedMap.has(`${cId}_${timeSlotId}`) || halaqahOccupiedMap.has(`${cId}_${timeSlotId}`);
+      };
 
       const getValidSlotsForDay = (day: number, cls?: ClassCohortConfig) => {
-        const maxSlot = day === 5 ? 9 : slotsPerDay; // Jumaat dibuka hingga 12:00
+        if (isFreeMatrixMode && cls) {
+          const validFree: number[] = [];
+          for (let s = 1; s <= slotsPerDay; s++) {
+            if (!timetableMap.has(`${cls.id}_d${day}_s${s}`)) {
+              validFree.push(s);
+            }
+          }
+          return validFree;
+        }
+
+        const maxSlot = day === 5 ? 9 : slotsPerDay;
         const valid: number[] = [];
 
         const r1 = recess1Slot;
@@ -469,15 +916,15 @@ export default function Step5Solver(props: Props) {
 
         let beforeCount = 0;
         for (let s = startSlot - 1; s >= 1; s--) {
-          if (s === recess1Slot || (lunchPrayerSlot && s === lunchPrayerSlot)) break;
-          if (teacherOccupiedMap.has(`${cId}_d${day}_s${s}`)) beforeCount++;
+          if (!isFreeMatrixMode && (s === recess1Slot || (lunchPrayerSlot && s === lunchPrayerSlot))) break;
+          if (isTeacherBusyAt(cId, `d${day}_s${s}`)) beforeCount++;
           else break;
         }
 
         let afterCount = 0;
         for (let s = startSlot + length; s <= slotsPerDay; s++) {
-          if (s === recess1Slot || (lunchPrayerSlot && s === lunchPrayerSlot)) break;
-          if (teacherOccupiedMap.has(`${cId}_d${day}_s${s}`)) afterCount++;
+          if (!isFreeMatrixMode && (s === recess1Slot || (lunchPrayerSlot && s === lunchPrayerSlot))) break;
+          if (isTeacherBusyAt(cId, `d${day}_s${s}`)) afterCount++;
           else break;
         }
 
@@ -487,7 +934,7 @@ export default function Step5Solver(props: Props) {
       const checkClassConsecutiveSubject = (classId: string, day: number, startSlot: number, length: number, subjectCode: string): boolean => {
         let beforeCount = 0;
         for (let s = startSlot - 1; s >= 1; s--) {
-          if (s === recess1Slot || (lunchPrayerSlot && s === lunchPrayerSlot)) break;
+          if (!isFreeMatrixMode && (s === recess1Slot || (lunchPrayerSlot && s === lunchPrayerSlot))) break;
           const entries = timetableMap.get(`${classId}_d${day}_s${s}`);
           if (entries && entries.some(e => e.subjectId === subjectCode)) beforeCount++;
           else break;
@@ -495,7 +942,7 @@ export default function Step5Solver(props: Props) {
 
         let afterCount = 0;
         for (let s = startSlot + length; s <= slotsPerDay; s++) {
-          if (s === recess1Slot || (lunchPrayerSlot && s === lunchPrayerSlot)) break;
+          if (!isFreeMatrixMode && (s === recess1Slot || (lunchPrayerSlot && s === lunchPrayerSlot))) break;
           const entries = timetableMap.get(`${classId}_d${day}_s${s}`);
           if (entries && entries.some(e => e.subjectId === subjectCode)) afterCount++;
           else break;
@@ -505,11 +952,12 @@ export default function Step5Solver(props: Props) {
       };
 
       const checkFridayCap = (teacherId: string, day: number, length: number): boolean => {
+        if (isFreeMatrixMode) return true;
         if (day !== 5 || !teacherId || teacherId === 'UNASSIGNED' || teacherId === 'ALL_TEACHERS') return true;
         const cId = getTeacherCanonical(teacherId);
         let countFriday = 0;
         for (let s = 1; s <= slotsPerDay; s++) {
-          if (teacherOccupiedMap.has(`${cId}_d5_s${s}`)) countFriday++;
+          if (isTeacherBusyAt(cId, `d5_s${s}`)) countFriday++;
         }
         return (countFriday + length) <= effectiveFridayLimit;
       };
@@ -525,7 +973,7 @@ export default function Step5Solver(props: Props) {
 
         let countToday = 0;
         for (let s = 1; s <= slotsPerDay; s++) {
-          if (teacherOccupiedMap.has(`${cId}_d${day}_s${s}`)) countToday++;
+          if (isTeacherBusyAt(cId, `d${day}_s${s}`)) countToday++;
         }
         return (countToday + length) <= dynamicDailyCap;
       };
@@ -561,11 +1009,12 @@ export default function Step5Solver(props: Props) {
       classesToProcess.forEach((cls, classIndex) => {
         const classIdx = typeof classIndex === 'number' ? classIndex : 0;
         const parallelGroupMap = new Map<string, SubjectDemandFormItem[]>();
+        const classLockedTemu = lockedTemuCodesByClass.get(cls.id) || new Set<string>();
 
         cls.demands?.forEach(d => {
           if (d.code === 'PERH') return;
-          // PENTING: Jangan dekomposisi KOKU lagi kerana ia telah ditempah di Fasa 2 atas (Elak Bug Berganda)
-          if (d.code === 'KOKU' && isKokuEnabled) return; 
+          if (d.code === 'KOKU' && (isKokuEnabled || isFreeMatrixMode)) return;
+          if (isFreeMatrixMode && classLockedTemu.has(d.code.trim().toUpperCase())) return;
 
           const timeBand: 'ANY' | 'PRE_RECESS' | 'POST_RECESS' | 'AFTERNOON' = 
             (d as any).timeBandPreference || (d.isPrimeTimePriority ? 'PRE_RECESS' : 'ANY');
@@ -749,7 +1198,7 @@ export default function Step5Solver(props: Props) {
         return count;
       };
 
-      // 5. SEMAKAN KELAYAKAN BLOK
+      // 5. SEMAKAN KELAYAKAN BLOK (TERMASUK ANTI-PERTINDIHAN BILIK HQ)
       const canFitBlock = (
         b: SolverBlock, 
         day: number, 
@@ -763,7 +1212,7 @@ export default function Step5Solver(props: Props) {
 
         const endSlot = startSlot + b.length - 1;
 
-        if (!isRelaxed && b.timeBandPreference !== 'ANY') {
+        if (!isRelaxed && !isFreeMatrixMode && b.timeBandPreference !== 'ANY') {
           if (b.timeBandPreference === 'PRE_RECESS') {
             if (endSlot > 4) return false;
           } else if (b.timeBandPreference === 'POST_RECESS') {
@@ -775,7 +1224,7 @@ export default function Step5Solver(props: Props) {
 
         if (!isRelaxed) {
           for (const item of b.items) {
-            const isBigSubject = item.code === 'BM';
+            const isBigSubject = item.code === 'BM' || isFreeMatrixMode;
             if (!isBigSubject && hasSubjectInDay(b.classId, day, item.code)) return false;
           }
         }
@@ -784,7 +1233,7 @@ export default function Step5Solver(props: Props) {
           if (!checkClassConsecutiveSubject(b.classId, day, startSlot, b.length, item.code)) return false;
         }
 
-        if (b.isOutdoor && !isRelaxed) {
+        if (b.isOutdoor && !isRelaxed && !isFreeMatrixMode) {
           if (endSlot > 6 || startSlot > 6) return false;
         }
 
@@ -799,14 +1248,25 @@ export default function Step5Solver(props: Props) {
           for (const item of b.items) {
             if (item.teacherId && item.teacherId !== 'UNASSIGNED') {
               const cId = getTeacherCanonical(item.teacherId);
-              if (teacherOccupiedMap.has(`${cId}_d${day}_s${s}`)) return false;
+              if (isTeacherBusyAt(cId, `d${day}_s${s}`)) return false;
             }
           }
 
           for (const item of b.items) {
-            if (item.roomId) {
-              const maxRoomCap = getRoomMaxClasses(item.roomId);
-              const occList = roomOccupancyMap.get(`${item.roomId}_d${day}_s${s}`) || [];
+            const effectiveRoomId = item.roomId || cls?.homeroomId || null;
+            if (effectiveRoomId) {
+              const roomSlotKey = `${effectiveRoomId}_d${day}_s${s}`;
+
+              // Sekat mutlak jika bilik tersebut sedang digunakan oleh HQ (Masa Temu)
+              if (lockedTemuRoomSlots.has(roomSlotKey)) {
+                if (allowRoomFallback && (item.requiredRoomType === 'SURAU' || item.requiredRoomType === 'FIELD') && cls?.homeroomId && !lockedTemuRoomSlots.has(`${cls.homeroomId}_d${day}_s${s}`)) {
+                  continue;
+                }
+                return false;
+              }
+
+              const maxRoomCap = getRoomMaxClasses(effectiveRoomId);
+              const occList = roomOccupancyMap.get(roomSlotKey) || [];
               if (occList.length >= maxRoomCap && !occList.includes(b.classId)) {
                 if (allowRoomFallback || item.requiredRoomType === 'SURAU') continue;
                 return false;
@@ -837,7 +1297,10 @@ export default function Step5Solver(props: Props) {
             const isUnassigned = !item.teacherId || item.teacherId === 'UNASSIGNED';
 
             let resolvedRoomId = item.roomId;
-            if (fallbackToClassroom && (item.requiredRoomType === 'SURAU' || item.requiredRoomType === 'FIELD')) {
+            if (
+              (fallbackToClassroom && (item.requiredRoomType === 'SURAU' || item.requiredRoomType === 'FIELD')) ||
+              (resolvedRoomId && lockedTemuRoomSlots.has(`${resolvedRoomId}_d${day}_s${s}`))
+            ) {
               resolvedRoomId = cls?.homeroomId || null;
             }
 
@@ -900,9 +1363,11 @@ export default function Step5Solver(props: Props) {
 
         for (const day of validDays) {
           if (placed) break;
-          const coolSlots = b.length >= 2 
-            ? (day === perhDay ? [2, 3] : [1, 2, 3]) 
-            : (day === perhDay ? [2, 3, 4, 6] : [1, 2, 3, 4, 6]);
+          const coolSlots = isFreeMatrixMode
+            ? getValidSlotsForDay(day, cls)
+            : (b.length >= 2 
+                ? (day === perhDay ? [2, 3] : [1, 2, 3]) 
+                : (day === perhDay ? [2, 3, 4, 6] : [1, 2, 3, 4, 6]));
 
           for (const s of coolSlots) {
             if (canFitBlock(b, day, s, true)) {
@@ -914,40 +1379,45 @@ export default function Step5Solver(props: Props) {
         }
       });
 
-      // FASA 1: TUTUP LOMPANG W4 PRA-REHAT
-      classesToProcess.forEach(cls => {
-        for (let day = 1; day <= 5; day++) {
-          const isSlot4Empty = !timetableMap.has(`${cls.id}_d${day}_s4`);
-          const hasSlotBefore = timetableMap.has(`${cls.id}_d${day}_s1`) || timetableMap.has(`${cls.id}_d${day}_s2`) || timetableMap.has(`${cls.id}_d${day}_s3`);
+      // FASA 1: TUTUP LOMPANG W4 PRA-REHAT (Mod Standard sahaja)
+      if (!isFreeMatrixMode) {
+        classesToProcess.forEach(cls => {
+          for (let day = 1; day <= 5; day++) {
+            const isSlot4Empty = !timetableMap.has(`${cls.id}_d${day}_s4`);
+            const hasSlotBefore = timetableMap.has(`${cls.id}_d${day}_s1`) || timetableMap.has(`${cls.id}_d${day}_s2`) || timetableMap.has(`${cls.id}_d${day}_s3`);
 
-          if (isSlot4Empty && hasSlotBefore) {
-            const candidate1W = allBlocks.find(b => 
-              b.classId === cls.id && 
-              !b.isPlaced && 
-              b.length === 1 && 
-              canFitBlock(b, day, 4, true)
-            );
+            if (isSlot4Empty && hasSlotBefore) {
+              const candidate1W = allBlocks.find(b => 
+                b.classId === cls.id && 
+                !b.isPlaced && 
+                b.length === 1 && 
+                canFitBlock(b, day, 4, true)
+              );
 
-            if (candidate1W) {
-              placeBlock(candidate1W, day, 4, 'anti_gap_w4');
+              if (candidate1W) {
+                placeBlock(candidate1W, day, 4, 'anti_gap_w4');
+              }
             }
           }
-        }
-      });
+        });
+      }
 
-      // FASA 2: PENJANAAN ZON MANUAL ADMIN (PRE_RECESS & POST_RECESS)
+      // FASA 2: PENJANAAN ZON MANUAL ADMIN
       const zonedBlocks = allBlocks.filter(b => !b.isPlaced && b.timeBandPreference !== 'ANY');
       zonedBlocks.sort((a, b) => b.length - a.length);
 
       zonedBlocks.forEach(b => {
         let placed = false;
+        const cls = classesState.find(c => c.id === b.classId);
         const validDays = getStaggeredDays(b.classIdx ?? 0, b.allowedDays);
         validDays.sort((dA, dB) => countTotalSlotsInDay(b.classId, dA) - countTotalSlotsInDay(b.classId, dB));
 
-        const targetSlots = b.timeBandPreference === 'PRE_RECESS' ? [1, 2, 3, 4] : [6, 7, 8, 9, 10];
-
         for (const day of validDays) {
           if (placed) break;
+          const targetSlots = isFreeMatrixMode
+            ? getValidSlotsForDay(day, cls)
+            : (b.timeBandPreference === 'PRE_RECESS' ? [1, 2, 3, 4] : [6, 7, 8, 9, 10]);
+
           for (const s of targetSlots) {
             if (canFitBlock(b, day, s, true)) {
               placeBlock(b, day, s, 'zone_placed');
@@ -958,7 +1428,7 @@ export default function Step5Solver(props: Props) {
         }
       });
 
-      // FASA 3: AGIHAN PADAT SUBJEK UTAMA & SUBJEK SELARI (ZON BEBAS)
+      // FASA 3: AGIHAN PADAT SUBJEK UTAMA & SUBJEK SELARI
       const remainingBlocks = allBlocks.filter(b => !b.isPlaced);
       remainingBlocks.sort((a, b) => {
         if (a.isParallel !== b.isParallel) return a.isParallel ? -1 : 1;
@@ -1001,7 +1471,7 @@ export default function Step5Solver(props: Props) {
           const allSchoolDays = [1, 2, 3, 4, 5];
           allSchoolDays.sort((dA, dB) => countTotalSlotsInDay(b.classId, dA) - countTotalSlotsInDay(b.classId, dB));
 
-          // Pusingan 4A: Cuba letak slot tunggal 1W merentas hari dibenarkan
+          // Pusingan 4A
           for (const day of b.allowedDays) {
             if (placed) break;
             for (const s of getValidSlotsForDay(day, cls)) {
@@ -1014,7 +1484,7 @@ export default function Step5Solver(props: Props) {
             }
           }
 
-          // Pusingan 4B: Longgarkan zon waktu dan benarkan bilik asas jika surau penuh
+          // Pusingan 4B
           if (!placed) {
             for (const day of b.allowedDays) {
               if (placed) break;
@@ -1029,7 +1499,7 @@ export default function Step5Solver(props: Props) {
             }
           }
 
-          // Pusingan 4C: Penyelamat Mutlak (Gunakan mana-mana slot kosong termasuk Isnin)
+          // Pusingan 4C (Semak juga bilik supaya tidak bertindih dengan HQ)
           if (!placed) {
             for (const day of allSchoolDays) {
               if (placed) break;
@@ -1038,10 +1508,20 @@ export default function Step5Solver(props: Props) {
                 const isTeacherSlotFree = b.items.every(item => {
                   if (!item.teacherId || item.teacherId === 'UNASSIGNED') return true;
                   const cId = getTeacherCanonical(item.teacherId);
-                  return !teacherOccupiedMap.has(`${cId}_d${day}_s${s}`);
+                  return !isTeacherBusyAt(cId, `d${day}_s${s}`);
+                });
+                const isRoomSlotFree = b.items.every(item => {
+                  const effRoom = (item.requiredRoomType === 'SURAU' || item.requiredRoomType === 'FIELD')
+                    ? (cls?.homeroomId || null)
+                    : (item.roomId || cls?.homeroomId || null);
+                  if (!effRoom) return true;
+                  const rKey = `${effRoom}_d${day}_s${s}`;
+                  if (lockedTemuRoomSlots.has(rKey)) return false;
+                  const occ = roomOccupancyMap.get(rKey) || [];
+                  return occ.length < getRoomMaxClasses(effRoom) || occ.includes(b.classId);
                 });
 
-                if (isClassSlotFree && isTeacherSlotFree) {
+                if (isClassSlotFree && isTeacherSlotFree && isRoomSlotFree) {
                   const singleB: SolverBlock = { ...b, length: 1, isPlaced: false };
                   placeBlock(singleB, day, s, 'rescue_absolute', true);
                   placed = true;
@@ -1108,13 +1588,49 @@ export default function Step5Solver(props: Props) {
             Penjana Jadual Waktu Automatik AI-CSP
           </h1>
           <p style={{ fontSize: '0.80rem', color: '#64748b', margin: 0, lineHeight: 1.4 }}>
-            Menjana jadual waktu secara pintar dengan Enjin Sifar-Cicir: memantau kuota kapasiti kelas murid (had 44 waktu), mematuhi Had Jumaat ({detectedFridayCap} waktu), dan membenarkan anjalan bilik surau.
+            Menjana jadual waktu secara pintar dengan Enjin Sifar-Cicir: memantau kuota kapasiti kelas murid, mematuhi polisi keletihan guru, dan menyelaras slot terkunci.
           </p>
         </div>
 
         {/* =========================================================================
-            BANNER AMARAN LEBIHAN BEBAN KELAS (DIAGNOSIS PUNCA UTAMA WAKTU TERCICIR)
+            STATUS PENYEGERAKAN MOD TETAPAN BEBAS (MATRIKS LANGKAH 2)
            ========================================================================= */}
+        {isFreeMatrixMode && (
+          <div style={{
+            background: '#faf5ff',
+            border: '1.5px solid #c084fc',
+            borderRadius: '12px',
+            padding: '0.9rem 1.15rem',
+            marginBottom: '1rem',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            flexWrap: 'wrap',
+            gap: '0.75rem'
+          }}>
+            <div style={{ display: 'flex', alignItems: 'flex-start', gap: '10px' }}>
+              <Wand2 size={20} color="#7e22ce" style={{ flexShrink: 0, marginTop: '2px' }} />
+              <div>
+                <strong style={{ fontSize: '0.84rem', color: '#581c87', display: 'block' }}>
+                  Mod Tetapan Bebas (Matriks Langkah 2) & Agihan Guru Masa Temu Disegerakkan!
+                </strong>
+                <div style={{ fontSize: '0.74rem', color: '#6b21a8', marginTop: '3px', display: 'flex', gap: '12px', flexWrap: 'wrap' }}>
+                  <span>Grid: <strong>{detectedTotalSlots} Waktu/Hari</strong></span>
+                  <span>• Rehat R1: <strong>{freeMatrixSummary.r1}W</strong></span>
+                  {freeMatrixSummary.r2 > 0 && <span>• Rehat R2: <strong>{freeMatrixSummary.r2}W</strong></span>}
+                  <span>• Kokurikulum: <strong>{freeMatrixSummary.koko}W</strong></span>
+                  <span>• Masa Temu: <strong>{freeMatrixSummary.temu}W</strong></span>
+                  <span>• Baki Slot PdP: <strong>{freeMatrixSummary.pdpAvailable}W</strong></span>
+                  {freeMatrixSummary.customClassCount > 0 && (
+                    <span>• Matriks Khas Kelas: <strong>{freeMatrixSummary.customClassCount} Kelas</strong></span>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* BANNER AMARAN LEBIHAN BEBAN KELAS */}
         {overloadedClasses.length > 0 && (
           <div style={{
             background: '#fef2f2',
@@ -1131,7 +1647,7 @@ export default function Step5Solver(props: Props) {
                   AMARAN KRITIKAL: Tuntutan Waktu Murid Melebihi Had Kapasiti Mingguan!
                 </strong>
                 <p style={{ fontSize: '0.78rem', color: '#b91c1c', margin: '0 0 8px 0', lineHeight: 1.5 }}>
-                  Sistem mengesan kelas berikut menuntut waktu PdP melebihi slot fizikal yang wujud dalam grid persekolahan (Maksimum 44 Waktu Seminggu). Lebihan waktu ini <strong>pasti tercicir</strong> kerana kelas murid sudah 100% penuh:
+                  Sistem mengesan kelas berikut menuntut waktu PdP melebihi slot fizikal yang tersedia (Maksimum {overloadedClasses[0]?.maxGridCapacity} Waktu Seminggu):
                 </p>
 
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
@@ -1140,7 +1656,7 @@ export default function Step5Solver(props: Props) {
                       <strong>Kelas {oc.name}:</strong> Menuntut <strong>{oc.totalAssignedSlots} Waktu</strong> (Had Maksimum Grid: <strong>{oc.maxGridCapacity} Waktu</strong>) &rarr; <span style={{ color: '#dc2626', fontWeight: 800 }}>Terlebih {oc.overloadCount} Waktu PdP!</span>
                       {oc.duplicateCodes.length > 0 && (
                         <span style={{ display: 'block', color: '#b91c1c', marginTop: '2px', fontSize: '0.72rem' }}>
-                          ⚠️ Terdapat subjek bertindih dalam kelas ini: <strong>{oc.duplicateCodes.join(', ')}</strong> (cth: ditugaskan kepada 2 guru berasingan).
+                          ⚠️ Terdapat subjek bertindih dalam kelas ini: <strong>{oc.duplicateCodes.join(', ')}</strong>.
                         </span>
                       )}
                     </div>
@@ -1165,7 +1681,7 @@ export default function Step5Solver(props: Props) {
                       gap: '5px'
                     }}
                   >
-                    ← Kembali ke Langkah 4 untuk Seimbangkan Kuota Kelas kepada 44 Waktu
+                    ← Kembali ke Langkah 4 untuk Seimbangkan Kuota Kelas
                   </button>
                 </div>
               </div>
@@ -1193,9 +1709,7 @@ export default function Step5Solver(props: Props) {
                 Kawalan Skop Penjanaan: {completedClassesCount} daripada {classesState.length} Kelas Lengkap
               </strong>
               <p style={{ fontSize: '0.74rem', color: '#15803d', margin: '2px 0 0 0' }}>
-                {completedClassesCount === 1 
-                  ? 'Hanya kelas 1 Melur yang telah lengkap diagihkan guru. Mod "Jana Kelas Lengkap Sahaja" diaktifkan secara lalai agar kelas lain tidak mengambil bilik/slot.' 
-                  : 'Pilih mod penjanaan mengikut kesediaan agihan guru anda.'}
+                Pilih mod penjanaan mengikut kesediaan agihan guru anda.
               </p>
             </div>
           </div>
@@ -1260,13 +1774,15 @@ export default function Step5Solver(props: Props) {
         {/* KAD METRIK */}
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '0.75rem', marginBottom: '1.25rem' }}>
           <div style={{ background: '#f8fafc', padding: '0.85rem 1rem', borderRadius: '12px', border: '1px solid #e2e8f0', display: 'flex', alignItems: 'center', gap: '10px' }}>
-            <div style={{ width: '36px', height: '36px', borderRadius: '8px', background: '#eff6ff', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-              <Layers size={18} color="#2563eb" />
+            <div style={{ width: '36px', height: '36px', borderRadius: '8px', background: isFreeMatrixMode ? '#f3e8ff' : '#eff6ff', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+              <Layers size={18} color={isFreeMatrixMode ? '#7e22ce' : '#2563eb'} />
             </div>
             <div>
               <div style={{ fontSize: '0.68rem', color: '#64748b', fontWeight: 600 }}>Struktur Grid Waktu:</div>
               <div style={{ fontSize: '0.95rem', fontWeight: 800, color: '#0f172a' }}>
-                {detectedTotalSlots >= 13 ? '13 Waktu (Integrasi/SRAI)' : `${detectedTotalSlots} Waktu (Standard SK/SMK)`}
+                {isFreeMatrixMode
+                  ? `${detectedTotalSlots} Waktu (Tetapan Bebas)`
+                  : (detectedTotalSlots >= 13 ? '13 Waktu (Integrasi/SRAI)' : `${detectedTotalSlots} Waktu (Standard SK/SMK)`)}
               </div>
             </div>
           </div>
@@ -1278,7 +1794,7 @@ export default function Step5Solver(props: Props) {
             <div>
               <div style={{ fontSize: '0.68rem', color: '#64748b', fontWeight: 600 }}>Had Masa Hari Jumaat:</div>
               <div style={{ fontSize: '0.95rem', fontWeight: 800, color: '#ca8a04' }}>
-                Maksimum {detectedFridayCap} Waktu
+                {isFreeMatrixMode ? 'Ikut Matriks Bebas' : `Maksimum ${detectedFridayCap} Waktu`}
               </div>
             </div>
           </div>
@@ -1343,6 +1859,30 @@ export default function Step5Solver(props: Props) {
             {classesState.map((cls, clsIdx) => {
               const isComplete = checkIsClassComplete(cls);
 
+              // Kumpul Masa Temu Subjek (cth: HQ) kelas ini jika dalam Mod Bebas
+              const classTemuEntries: Array<{ upperKey: string; label: string; slots: number; cfg?: TemuSubjectAssignmentConfig }> = [];
+              if (isFreeMatrixMode && freeMatrixConfig) {
+                const clsCells = getEffectiveMatrixCells(freeMatrixConfig, cls.id);
+                const counts = new Map<string, { label: string; slots: number }>();
+                Object.values(clsCells).forEach(c => {
+                  if (c?.type === 'TEMU') {
+                    const raw = (c.label || 'TEMU').trim();
+                    const upper = raw.toUpperCase();
+                    if (upper === 'PH' || upper === 'PERH') return;
+                    const prev = counts.get(upper);
+                    counts.set(upper, { label: raw, slots: (prev?.slots || 0) + 1 });
+                  }
+                });
+                counts.forEach((info, upperKey) => {
+                  classTemuEntries.push({
+                    upperKey,
+                    label: info.label,
+                    slots: info.slots,
+                    cfg: temuAssignmentsMap[`${cls.id}__${upperKey}`],
+                  });
+                });
+              }
+
               return (
                 <div key={cls.id || `cls_${clsIdx}`} style={{ background: '#ffffff', border: isComplete ? '1.5px solid #86efac' : '1px solid #e2e8f0', borderRadius: '8px', padding: '0.9rem 1rem' }}>
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px', borderBottom: '1px solid #f1f5f9', paddingBottom: '4px' }}>
@@ -1361,11 +1901,35 @@ export default function Step5Solver(props: Props) {
                   </div>
 
                   <ul style={{ margin: 0, paddingLeft: '1.2rem', fontSize: '0.78rem', color: '#334155', lineHeight: '1.65' }}>
+                    {classTemuEntries.map(tItem => {
+                      const allocs = tItem.cfg?.allocations || [];
+                      const allocText = allocs
+                        .map(a => {
+                          const tc = teachers.find(t => t.id === a.teacherId || t.code === a.teacherId);
+                          return `${tc?.code || 'Guru'}: ${a.slots}W`;
+                        })
+                        .join(', ');
+                      const roomObj = tItem.cfg?.roomId ? rooms.find(r => r.id === tItem.cfg?.roomId) : null;
+
+                      return (
+                        <li key={`temu_${cls.id}_${tItem.upperKey}`} style={{ marginBottom: '3px' }}>
+                          <strong>{tItem.label}</strong> (Masa Temu) [{tItem.slots}W]:{' '}
+                          {allocs.length > 0 ? (
+                            <span style={{ color: '#6b21a8', fontWeight: 700, background: '#faf5ff', padding: '1px 6px', borderRadius: '4px', border: '1px solid #d8b4fe', fontSize: '0.73rem' }}>
+                              👥 {tItem.cfg?.isConcurrentHalaqah ? 'Halaqah' : 'Kumpulan'} ({allocText}){roomObj ? ` • ${roomObj.name}` : ''}
+                            </span>
+                          ) : (
+                            <span style={{ color: '#7e22ce', fontWeight: 600 }}>Semua Guru{roomObj ? ` • ${roomObj.name}` : ''}</span>
+                          )}
+                        </li>
+                      );
+                    })}
+
                     {cls.demands?.map((d, dIdx) => {
                       if (d.code === 'PERH') {
                         return (
                           <li key={`perh_${cls.id || clsIdx}_${dIdx}`} style={{ marginBottom: '2px' }}>
-                            <strong>PERH</strong> (Perhimpunan Rasmi) [1W]:{' '}
+                            <strong>PERH</strong> (Perhimpunan Rasmi) [{d.weeklySlots || 1}W]:{' '}
                             <span style={{ color: '#166534', fontWeight: 600, background: '#f0fdf4', padding: '1px 6px', borderRadius: '4px', border: '1px solid #bbf7d0' }}>
                               Semua Guru
                             </span>
@@ -1435,7 +1999,7 @@ export default function Step5Solver(props: Props) {
                   <th style={{ padding: '0.55rem 0.75rem', textAlign: 'left', fontWeight: 700, color: '#334155' }}>Nama Guru</th>
                   <th style={{ padding: '0.55rem 0.75rem', textAlign: 'left', width: '160px', fontWeight: 700, color: '#334155' }}>Jawatan / Status</th>
                   <th style={{ padding: '0.55rem 0.75rem', textAlign: 'center', width: '110px', fontWeight: 700, color: '#334155' }}>Had Maksimum</th>
-                  <th style={{ padding: '0.55rem 0.75rem', textAlign: 'center', width: '120px', fontWeight: 700, color: '#334155' }}>Jumlah Ditugaskan</th>
+                  <th style={{ padding: '0.55rem 0.75rem', textAlign: 'center', width: '150px', fontWeight: 700, color: '#334155' }}>Jumlah Ditugaskan</th>
                   <th style={{ padding: '0.55rem 0.75rem', textAlign: 'center', width: '100px', fontWeight: 700, color: '#334155' }}>Purata Sehari</th>
                   <th style={{ padding: '0.55rem 0.75rem', textAlign: 'center', width: '160px', fontWeight: 700, color: '#334155' }}>Status Audit</th>
                 </tr>
@@ -1452,7 +2016,12 @@ export default function Step5Solver(props: Props) {
                     </td>
                     <td style={{ padding: '0.5rem 0.75rem', textAlign: 'center', fontWeight: 400, color: '#0f172a' }}>{t.maxLimit} waktu</td>
                     <td style={{ padding: '0.5rem 0.75rem', textAlign: 'center', fontWeight: 700, color: t.isOverloaded ? '#dc2626' : (t.isTeacherCK ? '#94a3b8' : '#16a34a') }}>
-                      {t.totalAssigned} waktu
+                      <div>{t.totalAssigned} waktu</div>
+                      {t.temuAssigned > 0 && (
+                        <div style={{ fontSize: '0.64rem', fontWeight: 600, color: '#7e22ce' }}>
+                          ({t.temuAssigned}W Temu + {t.totalAssigned - t.temuAssigned}W PdP)
+                        </div>
+                      )}
                     </td>
                     <td style={{ padding: '0.5rem 0.75rem', textAlign: 'center', color: '#64748b', fontWeight: 400 }}>{t.isTeacherCK ? '-' : `~${t.dailyAvg} w/hari`}</td>
                     <td style={{ padding: '0.5rem 0.75rem', textAlign: 'center' }}>
@@ -1515,7 +2084,7 @@ export default function Step5Solver(props: Props) {
             type="button"
             disabled={isSolving}
             onClick={handleStartGeneration}
-            style={{ backgroundColor: isSolving ? '#94a3b8' : '#2563eb', color: '#ffffff', border: 'none', padding: '0.65rem 1.8rem', borderRadius: '8px', fontSize: '0.85rem', fontWeight: 800, cursor: isSolving ? 'not-allowed' : 'pointer', display: 'inline-flex', alignItems: 'center', gap: '8px', boxShadow: isSolving ? 'none' : '0 4px 10px rgba(37,99,235,0.3)', transition: 'background-color 0.15s ease' }}
+            style={{ backgroundColor: isSolving ? '#94a3b8' : (isFreeMatrixMode ? '#7e22ce' : '#2563eb'), color: '#ffffff', border: 'none', padding: '0.65rem 1.8rem', borderRadius: '8px', fontSize: '0.85rem', fontWeight: 800, cursor: isSolving ? 'not-allowed' : 'pointer', display: 'inline-flex', alignItems: 'center', gap: '8px', boxShadow: isSolving ? 'none' : '0 4px 10px rgba(37,99,235,0.3)', transition: 'background-color 0.15s ease' }}
           >
             {isSolving ? (
               <>

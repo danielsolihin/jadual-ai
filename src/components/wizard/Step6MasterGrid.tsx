@@ -14,7 +14,6 @@ import {
 import styles from './Step6MasterGrid.module.css';
 import { 
   Printer, 
-  Zap, 
   Edit3, 
   PlusCircle, 
   BarChart3, 
@@ -30,11 +29,10 @@ import {
   UserCheck, 
   Check, 
   RefreshCw, 
-  School, 
-  ChevronDown,
   ArrowLeft,
   CheckCircle2,
-  AlertTriangle
+  AlertTriangle,
+  Wand2
 } from 'lucide-react';
 
 interface Props {
@@ -56,6 +54,14 @@ interface PdprBlockConfig {
   recessMinutes: number;
   totalBlocks: number;
   labelBadge: string;
+}
+
+function getEffectiveMatrixCellsForClass(freeMatrixConfig: any, classId?: string): Record<string, any> {
+  if (!freeMatrixConfig) return {};
+  if (classId && freeMatrixConfig.classCells && freeMatrixConfig.classCells[classId]) {
+    return freeMatrixConfig.classCells[classId];
+  }
+  return freeMatrixConfig.cells || {};
 }
 
 function formatCalculatedTime(
@@ -86,22 +92,46 @@ function formatRoomShortName(name?: string | null): string {
 
 function getSubjectColorStyle(subjectCode: string, isNilam?: boolean, isKoku?: boolean) {
   if (isKoku || subjectCode === 'KOKU') {
-    return { bg: '#e0f2fe', color: '#0369a1', border: '#bae6fd' };
+    return { bg: '#f3e8ff', color: '#6b21a8', border: '#d8b4fe' };
   }
   if (isNilam) {
     return { bg: '#d1fae5', color: '#065f46', border: '#a7f3d0' };
   }
-  switch (subjectCode) {
+  switch (subjectCode.toUpperCase()) {
     case 'BM':
       return { bg: '#eff6ff', color: '#1d4ed8', border: '#bfdbfe' };
     case 'BI':
       return { bg: '#f5f3ff', color: '#6d28d9', border: '#ddd6fe' };
     case 'MAT':
+    case 'MT':
       return { bg: '#fffbeb', color: '#b45309', border: '#fde68a' };
     case 'SN':
       return { bg: '#f0fdfa', color: '#0f766e', border: '#99f6e4' };
     case 'PI':
-      return { bg: '#f0fdf4', color: '#15803d', border: '#bbf7d0' };
+    case 'HQ':
+    case 'TQS':
+      return { bg: '#f0fdf4', color: '#15803d', border: '#86efac' };
+    case 'FEQ':
+    case 'FQ':
+      return { bg: '#ecfdf5', color: '#047857', border: '#a7f3d0' };
+    case 'JAW':
+    case 'JW':
+      return { bg: '#eff6ff', color: '#1e40af', border: '#93c5fd' };
+    case 'QIR':
+      return { bg: '#f0fdf4', color: '#166534', border: '#bbf7d0' };
+    case 'SIR':
+    case 'SR':
+      return { bg: '#fefce8', color: '#854d0e', border: '#fef08a' };
+    case 'SAH':
+    case 'SH':
+    case 'AKH':
+      return { bg: '#fff7ed', color: '#9a3412', border: '#fed7aa' };
+    case 'TAH':
+    case 'TH':
+      return { bg: '#f5f3ff', color: '#5b21b6', border: '#ddd6fe' };
+    case 'MND':
+    case 'MD':
+      return { bg: '#fdf4ff', color: '#86198f', border: '#f5d0fe' };
     case 'PM':
       return { bg: '#fff7ed', color: '#c2410c', border: '#fed7aa' };
     case 'PJK':
@@ -115,7 +145,8 @@ function getSubjectColorStyle(subjectCode: string, isNilam?: boolean, isKoku?: b
     case 'SEJ':
       return { bg: '#fff7ed', color: '#9a3412', border: '#ffedd5' };
     case 'PERH':
-      return { bg: '#f8fafc', color: '#475569', border: '#cbd5e1' };
+    case 'PH':
+      return { bg: '#f8fafc', color: '#334155', border: '#cbd5e1' };
     default:
       return { bg: '#f8fafc', color: '#334155', border: '#cbd5e1' };
   }
@@ -145,17 +176,86 @@ export default function Step6MasterGrid({
     }
   }, [restProps.timetableEntries]);
 
+  // =========================================================================
+  // TAPIS HANYA KELAS YANG TELAH LENGKAP DITETAPKAN SUBJEK & GURU (DIJANA)
+  // =========================================================================
+  const activeClasses = useMemo(() => {
+    if (!classes || classes.length === 0) return [];
+
+    const generatedIds = new Set(
+      entries.map(e => e.classId).filter(id => id && id !== 'ALL_CLASSES')
+    );
+
+    if (generatedIds.size > 0) {
+      return classes.filter(c => generatedIds.has(c.id));
+    }
+
+    const completed = classes.filter(cls => {
+      if (!cls || !cls.demands || cls.demands.length === 0) return false;
+      const subjectDemands = cls.demands.filter(d => d.code !== 'PERH');
+      if (subjectDemands.length === 0) return false;
+      return subjectDemands.every(d => {
+        if (d.teacherAllocations && d.teacherAllocations.length > 1) {
+          return d.teacherAllocations.every(a => Boolean(a.teacherId));
+        }
+        return Boolean(d.assignedTeacherId);
+      });
+    });
+
+    return completed.length > 0 ? completed : classes;
+  }, [classes, entries]);
+
+  const activeClassIdSet = useMemo(() => {
+    return new Set(activeClasses.map(c => c.id));
+  }, [activeClasses]);
+
   const [activeVersion, setActiveVersion] = useState<'MASTER_ALL' | 'CLASS' | 'TEACHER'>('CLASS');
   
-  const [selectedClassId, setSelectedClassId] = useState<string>(classes[0]?.id || '');
+  const [selectedClassId, setSelectedClassId] = useState<string>(activeClasses[0]?.id || classes[0]?.id || '');
   const [selectedTeacherId, setSelectedTeacherId] = useState<string>(teachers[0]?.id || '');
   const [masterDayFilter, setMasterDayFilter] = useState<number>(1);
+
+  // Pastikan selectedClassId sentiasa merujuk kelas yang telah dijana
+  useEffect(() => {
+    if (activeClasses.length > 0 && !activeClasses.some(c => c.id === selectedClassId)) {
+      setSelectedClassId(activeClasses[0].id);
+    }
+  }, [activeClasses, selectedClassId]);
 
   const [scheduleMode, setScheduleMode] = useState<'MASTER' | 'FLEXIBLE' | 'PDPR'>('MASTER');
   
   const effectiveGridConfig = useMemo(() => {
     return gridConfig || restProps.timeGridConfig || restProps.grid || ({} as TimeGridConfigState);
   }, [gridConfig, restProps.timeGridConfig, restProps.grid]);
+
+  // =========================================================================
+  // PENGESANAN LALUAN TERASING: MOD TETAPAN BEBAS (MATRIKS LANGKAH 2)
+  // =========================================================================
+  const freeMatrixConfig = useMemo(() => {
+    const fromProps = (effectiveGridConfig as any)?.customMatrixConfig;
+    if (fromProps && typeof fromProps === 'object') return fromProps;
+    if (typeof window !== 'undefined') {
+      try {
+        const raw = localStorage.getItem('timetable_free_matrix_config');
+        if (raw) return JSON.parse(raw);
+      } catch {}
+    }
+    return null;
+  }, [effectiveGridConfig]);
+
+  const temuAssignmentsMap = useMemo(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        const raw = localStorage.getItem('timetable_temu_assignments');
+        if (raw) return JSON.parse(raw) as Record<string, any>;
+      } catch {}
+    }
+    return {};
+  }, []);
+
+  const isFreeMatrixMode = Boolean(
+    (effectiveGridConfig as any)?.isFreeMatrixMode || freeMatrixConfig?.enabled
+  );
 
   const [isFlexibleModalOpen, setIsFlexibleModalOpen] = useState(false);
   const [flexibleConfig, setFlexibleConfig] = useState<FlexibleScheduleConfig>({
@@ -225,7 +325,18 @@ export default function Step6MasterGrid({
 
   const [copiedToast, setCopiedToast] = useState(false);
 
-  // Fungsi Butang Kembali ke Langkah 5 yang Kalis-Ralat
+  // Fungsi Cetak Kalis-Ralat untuk Firefox & Chrome
+  const handlePrintTimetable = () => {
+    if (typeof window === 'undefined') return;
+    try {
+      window.focus();
+      window.print();
+    } catch (err) {
+      console.error('Ralat cetak:', err);
+      alert('Sila tekan Ctrl + P pada papan kekunci untuk mencetak jadual ini.');
+    }
+  };
+
   const handleGoBackToStep5 = () => {
     if (typeof onBack === 'function') {
       onBack();
@@ -252,7 +363,11 @@ export default function Step6MasterGrid({
 
   const currentSlotDuration = isPdprActive 
     ? pdprConfig.blockDurationMinutes
-    : (isFlexibleActive ? flexibleConfig.slotDurationMinutes : (effectiveGridConfig.slotDurationMinutes || 30));
+    : (isFlexibleActive
+        ? flexibleConfig.slotDurationMinutes
+        : (isFreeMatrixMode && freeMatrixConfig?.slotDurationMinutes
+            ? Number(freeMatrixConfig.slotDurationMinutes)
+            : (effectiveGridConfig.slotDurationMinutes || 30)));
 
   const maxSlotInEntries = useMemo(() => {
     let maxS = 10;
@@ -266,18 +381,23 @@ export default function Step6MasterGrid({
     return maxS;
   }, [entries]);
 
-  const configuredSlots = Number(effectiveGridConfig.totalDailySlots) || 10;
+  const configuredSlots = isFreeMatrixMode && freeMatrixConfig?.slotsPerDay
+    ? Number(freeMatrixConfig.slotsPerDay)
+    : (Number(effectiveGridConfig.totalDailySlots) || 10);
+
   const totalSlots = isFlexibleActive && flexibleConfig.maxSlotsPerDay
     ? Math.min(flexibleConfig.maxSlotsPerDay, Math.max(configuredSlots, maxSlotInEntries))
     : Math.max(configuredSlots, maxSlotInEntries);
 
+  const baseStartTime = isFlexibleActive
+    ? flexibleConfig.startTime
+    : (isFreeMatrixMode && freeMatrixConfig?.startTime
+        ? freeMatrixConfig.startTime
+        : (effectiveGridConfig.morningStartTime || '07:30'));
+
   const standardTimeSlots = Array.from({ length: totalSlots }, (_, i) => ({
     slotIndex: i + 1,
-    timeLabel: formatCalculatedTime(
-      isFlexibleActive ? flexibleConfig.startTime : (effectiveGridConfig.morningStartTime || '07:30'), 
-      i + 1, 
-      currentSlotDuration
-    ),
+    timeLabel: formatCalculatedTime(baseStartTime, i + 1, currentSlotDuration),
   }));
 
   const pdprColumns = useMemo(() => {
@@ -321,14 +441,14 @@ export default function Step6MasterGrid({
     return teachers.find(t => t.id === selectedTeacherId || t.code === selectedTeacherId) || teachers[0];
   }, [teachers, selectedTeacherId]);
 
-  const isMatchingTeacher = (tid?: string) => {
+  const isMatchingTeacher = (tid?: string | null) => {
     if (!tid || !selectedTeacherObj) return false;
     return tid === selectedTeacherObj.id || tid === selectedTeacherObj.code;
   };
 
   const getNamaKelasForTeacher = (teacherId: string) => {
     const tObj = teachers.find(t => t.id === teacherId || t.code === teacherId);
-    const assignedHomeroom = classes.find(c => {
+    const assignedHomeroom = activeClasses.find(c => {
       const bmDemand = c.demands?.find(d => d.code === 'BM');
       return bmDemand && (bmDemand.assignedTeacherId === tObj?.id || bmDemand.assignedTeacherId === tObj?.code);
     });
@@ -336,7 +456,7 @@ export default function Step6MasterGrid({
 
     const taughtClasses = Array.from(new Set(
       entries.filter(e => (e.teacherId === tObj?.id || e.teacherId === tObj?.code) && e.classId !== 'ALL_CLASSES')
-             .map(e => classes.find(c => c.id === e.classId)?.name)
+             .map(e => activeClasses.find(c => c.id === e.classId)?.name)
              .filter(Boolean)
     ));
 
@@ -344,15 +464,19 @@ export default function Step6MasterGrid({
   };
 
   const getGuruKelasForClass = (classId: string) => {
-    const cls = classes.find(c => c.id === classId);
+    const cls = activeClasses.find(c => c.id === classId) || classes.find(c => c.id === classId);
     if (!cls) return '-';
+    if (cls.homeroomId) {
+      const ht = teachers.find(tc => tc.id === cls.homeroomId || tc.code === cls.homeroomId);
+      if (ht) return `${ht.fullName} (${ht.code})`;
+    }
     const bmDemand = cls.demands?.find(d => d.code === 'BM');
     const t = teachers.find(tc => tc.id === bmDemand?.assignedTeacherId || tc.code === bmDemand?.assignedTeacherId);
     return t ? `${t.fullName} (${t.code})` : 'Cikgu Penyelaras Kelas';
   };
 
   const getSpanTimeRange = (startSlot: number, span: number) => {
-    const [h, m] = (isFlexibleActive ? flexibleConfig.startTime : (effectiveGridConfig.morningStartTime || '07:30')).split(':').map(Number);
+    const [h, m] = baseStartTime.split(':').map(Number);
     const startMins = h * 60 + m + (startSlot - 1) * currentSlotDuration;
     const endMins = startMins + span * currentSlotDuration;
 
@@ -365,7 +489,7 @@ export default function Step6MasterGrid({
     return `${toStr(startMins)} - ${toStr(endMins)}`;
   };
 
-  // 1. PETA KUOTA SEBENAR DARI LANGKAH 4 & 5 (TERMASUK KONGSI PENGAJARAN / PECAH GURU)
+  // 1. PETA KUOTA SEBENAR DARI LANGKAH 4 & 5 (HANYA UNTUK KELAS YANG DIJANA)
   const globalTeacherAssignedMap = useMemo(() => {
     const map = new Map<string, { totalAssigned: number; subjectBreakdown: Map<string, { count: number; classes: Set<string> }> }>();
 
@@ -374,7 +498,7 @@ export default function Step6MasterGrid({
       map.set(t.code, { totalAssigned: 0, subjectBreakdown: new Map() });
     });
 
-    classes.forEach(c => {
+    activeClasses.forEach(c => {
       c.demands?.forEach(d => {
         if (d.code === 'PERH') return;
 
@@ -408,15 +532,85 @@ export default function Step6MasterGrid({
       });
     });
 
-    return map;
-  }, [classes, teachers]);
+    if (isFreeMatrixMode && freeMatrixConfig) {
+      const concurrentGroupMap = new Map<string, { maxSlots: number; classes: Set<string> }>();
 
-  // 2. RUMUSAN BEBAN GURU DENGAN KOLOM PERBANDINGAN SEBENAR (L5) VS SEMASA (L6)
+      activeClasses.forEach(c => {
+        const clsCells = getEffectiveMatrixCellsForClass(freeMatrixConfig, c.id);
+        const temuSet = new Set<string>();
+        Object.values(clsCells).forEach((cell: any) => {
+          if (cell?.type === 'TEMU') {
+            const lbl = (cell.label || 'TEMU').trim().toUpperCase();
+            if (lbl !== 'PH' && lbl !== 'PERH') temuSet.add(lbl);
+          }
+        });
+
+        temuSet.forEach(upperLabel => {
+          const cfg = temuAssignmentsMap[`${c.id}__${upperLabel}`];
+          if (!cfg || !Array.isArray(cfg.allocations)) return;
+
+          cfg.allocations.forEach((alloc: any) => {
+            if (!alloc.teacherId || !alloc.slots) return;
+            const w = Number(alloc.slots) || 0;
+            const tObj = teachers.find(tc => tc.id === alloc.teacherId || tc.code === alloc.teacherId);
+            const canonicalKey = tObj ? tObj.id : alloc.teacherId;
+
+            if (cfg.isConcurrentHalaqah) {
+              const gKey = `${canonicalKey}__${upperLabel}`;
+              if (!concurrentGroupMap.has(gKey)) {
+                concurrentGroupMap.set(gKey, { maxSlots: 0, classes: new Set() });
+              }
+              const gRec = concurrentGroupMap.get(gKey)!;
+              gRec.maxSlots = Math.max(gRec.maxSlots, w);
+              gRec.classes.add(c.name);
+            } else {
+              const rec = map.get(alloc.teacherId) || (tObj ? map.get(tObj.code) : undefined);
+              if (rec) {
+                rec.totalAssigned += w;
+                if (!rec.subjectBreakdown.has(upperLabel)) {
+                  rec.subjectBreakdown.set(upperLabel, { count: 0, classes: new Set() });
+                }
+                const subRec = rec.subjectBreakdown.get(upperLabel)!;
+                subRec.count += w;
+                subRec.classes.add(c.name);
+              }
+            }
+          });
+        });
+      });
+
+      concurrentGroupMap.forEach((gRec, gKey) => {
+        const [canonicalKey, upperLabel] = gKey.split('__');
+        const tObj = teachers.find(tc => tc.id === canonicalKey || tc.code === canonicalKey);
+        const keysToUpdate = tObj ? [tObj.id, tObj.code] : [canonicalKey];
+        keysToUpdate.forEach(k => {
+          const rec = map.get(k);
+          if (rec) {
+            rec.totalAssigned += gRec.maxSlots;
+            if (!rec.subjectBreakdown.has(upperLabel)) {
+              rec.subjectBreakdown.set(upperLabel, { count: 0, classes: new Set() });
+            }
+            const subRec = rec.subjectBreakdown.get(upperLabel)!;
+            subRec.count += gRec.maxSlots;
+            gRec.classes.forEach(cn => subRec.classes.add(cn));
+          }
+        });
+      });
+    }
+
+    return map;
+  }, [activeClasses, teachers, isFreeMatrixMode, freeMatrixConfig, temuAssignmentsMap]);
+
+  // 2. RUMUSAN BEBAN GURU
   const selectedTeacherSubjectBreakdown = useMemo(() => {
     if (!selectedTeacherObj) return null;
 
     const teacherEntries = entries.filter(e => 
-      isMatchingTeacher(e.teacherId) || (e.isCocurricular && e.teacherId === 'ALL_TEACHERS')
+      !(e as any).isRecess &&
+      e.subjectId !== 'R1' &&
+      e.subjectId !== 'R2' &&
+      e.subjectId !== 'BERSURAI' &&
+      (isMatchingTeacher(e.teacherId) || (e.isCocurricular && e.teacherId === 'ALL_TEACHERS'))
     );
 
     const teacherTargetRec = globalTeacherAssignedMap.get(selectedTeacherObj.id) || globalTeacherAssignedMap.get(selectedTeacherObj.code);
@@ -430,14 +624,14 @@ export default function Step6MasterGrid({
       classesList: Set<string>;
     }>();
 
-    // Masukkan kuota yang ditugaskan di Langkah 5 terlebih dahulu
     if (teacherTargetRec) {
       teacherTargetRec.subjectBreakdown.forEach((val, code) => {
         let name = code;
-        for (const c of classes) {
+        for (const c of activeClasses) {
           const d = c.demands?.find(dm => dm.code === code);
           if (d) { name = d.name; break; }
         }
+        if (code === 'HQ') name = 'Hafazan Al-Quran (HQ)';
         breakdownMap.set(code, {
           code,
           name,
@@ -448,17 +642,17 @@ export default function Step6MasterGrid({
       });
     }
 
-    // Isikan slot yang berhasil dijadwalkan di Langkah 6
     teacherEntries.forEach(entry => {
       const code = entry.subjectId;
       if (!breakdownMap.has(code)) {
-        let name = code;
-        for (const c of classes) {
+        let name = (entry as any).customLabel || code;
+        for (const c of activeClasses) {
           const d = c.demands?.find(dm => dm.code === code);
           if (d) { name = d.name; break; }
         }
-        if (code === 'KOKU') name = 'Kokurikulum Mingguan';
+        if (code === 'KOKU') name = (entry as any).customLabel || 'Kokurikulum Mingguan';
         if (code === 'PERH') name = 'Perhimpunan Rasmi';
+        if (code === 'HQ') name = 'Hafazan Al-Quran (HQ)';
 
         breakdownMap.set(code, { 
           code, 
@@ -472,7 +666,7 @@ export default function Step6MasterGrid({
       const item = breakdownMap.get(code)!;
       item.scheduledSlots.add(entry.timeSlotId);
 
-      const clsObj = classes.find(c => c.id === entry.classId);
+      const clsObj = activeClasses.find(c => c.id === entry.classId);
       if (clsObj) item.classesList.add(clsObj.name);
       else if (entry.classId === 'ALL_CLASSES') item.classesList.add('Semua Kelas');
     });
@@ -492,21 +686,21 @@ export default function Step6MasterGrid({
     const maxLimit = selectedTeacherObj.maxWeeklySlots ?? 26;
 
     const hasKoku = teacherEntries.some(e => e.isCocurricular || e.subjectId === 'KOKU');
-    const grandAssignedTotal = assignedAcademicTotal + (hasKoku ? 2 : 0);
+    const grandAssignedTotal = assignedAcademicTotal + (hasKoku && !isFreeMatrixMode ? 2 : 0);
 
     const isOverload = grandAssignedTotal > maxLimit || totalScheduled > maxLimit;
 
     return { 
       list, 
-      grandAssignedTotal,
+      grandAssignedTotal, 
       totalScheduled, 
       totalHours, 
       maxLimit, 
       isOverload 
     };
-  }, [selectedTeacherObj, entries, classes, currentSlotDuration, globalTeacherAssignedMap]);
+  }, [selectedTeacherObj, entries, activeClasses, currentSlotDuration, globalTeacherAssignedMap, isFreeMatrixMode]);
 
-  // 3. FUNGSI SEMAKAN RENTAS 3-DIMENSI: GURU, KELAS & BILIK FIZIKAL (TRIPLE-LOCK GUARD)
+  // 3. SEMAKAN RENTAS 3-DIMENSI: GURU, KELAS & BILIK FIZIKAL
   const checkTripleLockConflict = (
     movingEntries: TimetableEntry[],
     targetDay: number,
@@ -517,22 +711,19 @@ export default function Step6MasterGrid({
     const swappingTargetIds = new Set(swappingTargetEntries.map(e => e.id));
     const movingIds = new Set(movingEntries.map(e => e.id));
 
-    // Dapatkan semua entri di seluruh sekolah pada masa sasaran (selain entri yang terlibat dalam pertukaran)
     const existingAtTarget = entries.filter(
       e => e.timeSlotId === targetTimeSlotId && !swappingTargetIds.has(e.id) && !movingIds.has(e.id)
     );
 
     for (const source of movingEntries) {
-      // A. Semakan Konflik Kelas (Kohort Murid)
       const classClash = existingAtTarget.find(e => e.classId === source.classId);
       if (classClash) {
-        // Pengecualian sah hanya untuk subjek selari yang dipadankan dengan kunci selari rasmi
         const isLegitParallel = source.isParallel && classClash.isParallel && 
           source.parallelSyncKey && classClash.parallelSyncKey && 
           source.parallelSyncKey === classClash.parallelSyncKey;
 
         if (!isLegitParallel) {
-          const cls = classes.find(c => c.id === source.classId);
+          const cls = activeClasses.find(c => c.id === source.classId);
           const tObj = teachers.find(t => t.id === classClash.teacherId || t.code === classClash.teacherId);
           return {
             hasConflict: true,
@@ -541,17 +732,27 @@ export default function Step6MasterGrid({
         }
       }
 
-      // B. Semakan Konflik Bilik Fizikal (Bilik Darjah Asas atau Bilik Khas)
-      const sourceEffectiveRoomId = source.roomId || classes.find(c => c.id === source.classId)?.homeroomId;
+      const sourceEffectiveRoomId = source.roomId || activeClasses.find(c => c.id === source.classId)?.homeroomId;
       if (sourceEffectiveRoomId) {
+        const sourceSubjUpper = (source.subjectId || '').trim().toUpperCase();
         const roomClash = existingAtTarget.find(e => {
-          const otherRoomId = e.roomId || classes.find(c => c.id === e.classId)?.homeroomId;
-          return otherRoomId === sourceEffectiveRoomId;
+          const otherRoomId = e.roomId || activeClasses.find(c => c.id === e.classId)?.homeroomId;
+          if (otherRoomId !== sourceEffectiveRoomId) return false;
+
+          const otherSubjUpper = (e.subjectId || '').trim().toUpperCase();
+          if (sourceSubjUpper === otherSubjUpper && isFreeMatrixMode) {
+            const cfg1 = temuAssignmentsMap[`${source.classId}__${sourceSubjUpper}`];
+            const cfg2 = temuAssignmentsMap[`${e.classId}__${otherSubjUpper}`];
+            if (cfg1?.isConcurrentHalaqah && cfg2?.isConcurrentHalaqah) {
+              return false;
+            }
+          }
+          return true;
         });
 
         if (roomClash) {
           const rm = rooms.find(r => r.id === sourceEffectiveRoomId);
-          const confCls = classes.find(c => c.id === roomClash.classId);
+          const confCls = activeClasses.find(c => c.id === roomClash.classId);
           const confTeacher = teachers.find(t => t.id === roomClash.teacherId || t.code === roomClash.teacherId);
           return {
             hasConflict: true,
@@ -560,7 +761,6 @@ export default function Step6MasterGrid({
         }
       }
 
-      // C. Semakan Konflik Guru Mengajar
       if (source.teacherId && source.teacherId !== 'ALL_TEACHERS') {
         const teacherClash = existingAtTarget.find(e => {
           if (e.teacherId === 'ALL_TEACHERS') return false;
@@ -569,7 +769,7 @@ export default function Step6MasterGrid({
         });
 
         if (teacherClash) {
-          const confCls = classes.find(c => c.id === teacherClash.classId);
+          const confCls = activeClasses.find(c => c.id === teacherClash.classId);
           const tObj = teachers.find(t => t.id === source.teacherId || t.code === source.teacherId);
           return {
             hasConflict: true,
@@ -582,19 +782,25 @@ export default function Step6MasterGrid({
     return { hasConflict: false };
   };
 
+  // 4. RUMUSAN ANALISA MATA PELAJARAN KELAS
   const selectedClassSubjectBreakdown = useMemo(() => {
     if (!selectedClassId) return null;
-    const cls = classes.find(c => c.id === selectedClassId);
+    const cls = activeClasses.find(c => c.id === selectedClassId);
     if (!cls) return null;
 
     const classEntries = entries.filter(e => e.classId === selectedClassId);
-    const breakdownMap = new Map<string, { code: string; name: string; teacherNames: Set<string>; count: number }>();
+    const breakdownMap = new Map<string, { code: string; name: string; teacherNames: Set<string>; uniqueSlots: Set<string> }>();
     const kokuCfg = effectiveGridConfig?.cocurricularConfig;
 
     classEntries.forEach(entry => {
+      if ((entry as any).isRecess || entry.subjectId === 'R1' || entry.subjectId === 'R2' || entry.subjectId === 'BERSURAI') {
+        return;
+      }
+
       let code = entry.subjectId;
-      
-      if (kokuCfg?.enabled) {
+      const customLbl = (entry as any).customLabel;
+
+      if (!isFreeMatrixMode && kokuCfg?.enabled) {
         const parts = entry.timeSlotId.split('_s');
         const day = Number(parts[0]?.replace('d', ''));
         const slot = Number(parts[1]);
@@ -603,38 +809,54 @@ export default function Step6MasterGrid({
         }
       }
 
-      if (!breakdownMap.has(code)) {
+      const groupKey = (isFreeMatrixMode && code === 'KOKU' && customLbl)
+        ? `KOKU_${customLbl}`
+        : code;
+
+      if (!breakdownMap.has(groupKey)) {
         const d = cls.demands?.find(dm => dm.code === code);
-        let name = d?.name || code;
-        if (code === 'KOKU') name = 'Kokurikulum Mingguan';
-        if (code === 'PERH') name = 'Perhimpunan Rasmi';
-        breakdownMap.set(code, { code, name, teacherNames: new Set<string>(), count: 0 });
+        let name = d?.name || customLbl || code;
+        if (code === 'KOKU') name = customLbl ? `Kokurikulum (${customLbl})` : 'Kokurikulum Mingguan';
+        if (code === 'PERH' || code === 'PH') name = 'Perhimpunan Rasmi';
+        if (code === 'HQ') name = 'Hafazan Al-Quran (HQ)';
+        breakdownMap.set(groupKey, { code, name, teacherNames: new Set<string>(), uniqueSlots: new Set<string>() });
       }
-      const item = breakdownMap.get(code)!;
-      item.count += 1;
+
+      const item = breakdownMap.get(groupKey)!;
+      item.uniqueSlots.add(entry.timeSlotId);
+
       const t = teachers.find(tc => tc.id === entry.teacherId || tc.code === entry.teacherId);
       if (code === 'KOKU' || entry.teacherId === 'ALL_TEACHERS') {
-        item.teacherNames.add('Semua Guru');
+        if (item.teacherNames.size === 0) item.teacherNames.add('Semua Guru');
       } else if (t) {
+        item.teacherNames.delete('Semua Guru');
         item.teacherNames.add(`${t.fullName} (${t.code})`);
       }
     });
 
-    if (kokuCfg?.enabled && !breakdownMap.has('KOKU')) {
+    if (!isFreeMatrixMode && kokuCfg?.enabled && !breakdownMap.has('KOKU')) {
       breakdownMap.set('KOKU', {
         code: 'KOKU',
         name: 'Kokurikulum Mingguan',
         teacherNames: new Set(['Semua Guru']),
-        count: Number(kokuCfg.slotCount || 2),
+        uniqueSlots: new Set(Array.from({ length: Number(kokuCfg.slotCount || 2) }, (_, idx) => `koku_${idx}`)),
       });
     }
 
-    const list = Array.from(breakdownMap.values()).sort((a, b) => b.count - a.count);
+    const list = Array.from(breakdownMap.values())
+      .map(item => ({
+        code: item.code,
+        name: item.name,
+        teacherNames: item.teacherNames,
+        count: item.uniqueSlots.size,
+      }))
+      .sort((a, b) => b.count - a.count);
+
     const totalSlotsCalc = list.reduce((sum, item) => sum + item.count, 0);
     const totalHours = (totalSlotsCalc * currentSlotDuration) / 60;
 
     return { list, totalSlots: totalSlotsCalc, totalHours, className: cls.name };
-  }, [selectedClassId, classes, entries, teachers, currentSlotDuration, effectiveGridConfig]);
+  }, [selectedClassId, activeClasses, entries, teachers, currentSlotDuration, effectiveGridConfig, isFreeMatrixMode]);
 
   const generateScheduleText = (type: 'CLASS' | 'TEACHER', targetId: string) => {
     let text = '';
@@ -666,7 +888,7 @@ export default function Step6MasterGrid({
               const mappedSlotId = `d${dayNum}_s${slotIdx * 2 - 1}`;
               const en = entries.find(e => (isMatchingTeacher(e.teacherId) || (e.isCocurricular && e.teacherId === 'ALL_TEACHERS')) && e.timeSlotId === mappedSlotId);
               if (en) {
-                const cls = classes.find(c => c.id === en.classId);
+                const cls = activeClasses.find(c => c.id === en.classId);
                 const modeTag = pdprModeMap[en.id] === 'MODUL' ? '[Modul]' : '[Online]';
                 text += `  • ${col.label} (${col.timeLabel}): *${en.subjectId} ${modeTag}* - ${cls?.name || 'Semua Kelas'}\n`;
               } else {
@@ -676,7 +898,11 @@ export default function Step6MasterGrid({
           });
         } else {
           const dayEntries = entries.filter(e => 
-            (isMatchingTeacher(e.teacherId) || (e.isCocurricular && e.teacherId === 'ALL_TEACHERS')) &&
+            !(e as any).isRecess &&
+            e.subjectId !== 'R1' &&
+            e.subjectId !== 'R2' &&
+            e.subjectId !== 'BERSURAI' &&
+            (isMatchingTeacher(e.teacherId) || (e.isCocurricular && e.teacherId === 'ALL_TEACHERS')) && 
             e.timeSlotId.startsWith(`d${dayNum}_`)
           );
 
@@ -686,10 +912,11 @@ export default function Step6MasterGrid({
             dayEntries.sort((a, b) => Number(a.timeSlotId.split('_s')[1]) - Number(b.timeSlotId.split('_s')[1]));
             dayEntries.forEach(en => {
               const slotNum = Number(en.timeSlotId.split('_s')[1]);
-              const cls = classes.find(c => c.id === en.classId);
-              const timeStr = formatCalculatedTime(effectiveGridConfig.morningStartTime || '07:30', slotNum, currentSlotDuration);
+              const cls = activeClasses.find(c => c.id === en.classId);
+              const timeStr = formatCalculatedTime(baseStartTime, slotNum, currentSlotDuration);
               
               const isKokuSlot = Boolean(
+                !isFreeMatrixMode &&
                 kokuCfg?.enabled &&
                 dayNum === Number(kokuCfg.day || 3) &&
                 slotNum >= Number(kokuCfg.startSlot || 8) &&
@@ -697,7 +924,7 @@ export default function Step6MasterGrid({
               );
 
               if (isKokuSlot || en.isCocurricular || en.subjectId === 'KOKU') {
-                text += `  • W${slotNum} (${timeStr}): *⚽ KOKU* - Pengawasan Kokurikulum\n`;
+                text += `  • W${slotNum} (${timeStr}): *⚽ ${(en as any).customLabel || 'KOKU'}* - Pengawasan Kokurikulum\n`;
               } else {
                 text += `  • W${slotNum} (${timeStr}): *${en.subjectId}* - ${cls?.name || 'Kelas'}\n`;
               }
@@ -707,7 +934,7 @@ export default function Step6MasterGrid({
         text += `\n`;
       });
     } else {
-      const cls = classes.find(c => c.id === targetId);
+      const cls = activeClasses.find(c => c.id === targetId);
       text += `*JADUAL WAKTU KELAS: ${cls?.name.toUpperCase()}*\n`;
       text += `Guru Kelas: *${getGuruKelasForClass(targetId)}*\n`;
       text += `Status: ${statusNote}\n`;
@@ -744,17 +971,14 @@ export default function Step6MasterGrid({
             dayEntries.forEach(en => {
               const slotNum = Number(en.timeSlotId.split('_s')[1]);
               const t = teachers.find(tc => tc.id === en.teacherId || tc.code === en.teacherId);
-              const timeStr = formatCalculatedTime(effectiveGridConfig.morningStartTime || '07:30', slotNum, currentSlotDuration);
+              const timeStr = formatCalculatedTime(baseStartTime, slotNum, currentSlotDuration);
 
-              const isKokuSlot = Boolean(
-                kokuCfg?.enabled &&
-                dayNum === Number(kokuCfg.day || 3) &&
-                slotNum >= Number(kokuCfg.startSlot || 8) &&
-                slotNum < (Number(kokuCfg.startSlot || 8) + Number(kokuCfg.slotCount || 2))
-              );
-
-              if (isKokuSlot || en.isCocurricular || en.subjectId === 'KOKU') {
-                text += `  • W${slotNum} (${timeStr}): *⚽ KOKU* - Aktiviti Kokurikulum Mingguan\n`;
+              if ((en as any).isRecess || en.subjectId === 'R1' || en.subjectId === 'R2') {
+                text += `  • W${slotNum} (${timeStr}): 🥪 *${(en as any).customLabel || en.subjectId}* (Rehat)\n`;
+              } else if (en.subjectId === 'BERSURAI') {
+                text += `  • W${slotNum} (${timeStr}): 🕌 *${(en as any).customLabel || 'Tamat'}*\n`;
+              } else if (en.isCocurricular || en.subjectId === 'KOKU') {
+                text += `  • W${slotNum} (${timeStr}): *⚽ ${(en as any).customLabel || 'KOKU'}*\n`;
               } else {
                 text += `  • W${slotNum} (${timeStr}): *${en.subjectId}* - ${t?.fullName || 'Guru'}\n`;
               }
@@ -785,7 +1009,7 @@ export default function Step6MasterGrid({
         messageText: msg,
       });
     } else {
-      const c = classes.find(cl => cl.id === targetId);
+      const c = activeClasses.find(cl => cl.id === targetId);
       setShareModalConfig({
         isOpen: true,
         type: 'CLASS',
@@ -830,46 +1054,53 @@ export default function Step6MasterGrid({
         return;
       }
 
-      const r1 = effectiveGridConfig.recessGroup1Slot || 5;
-      const r2 = effectiveGridConfig.recessGroup2Slot || 6;
-      if (slotIndex === r1 || (effectiveGridConfig.recessMode === 'STAGGERED' && slotIndex === r2)) {
-        alert('Slot Rehat adalah waktu tetap dan tidak boleh ditukar ganti.');
-        return;
-      }
-      if (dayIndex === 5 && slotIndex === 10) {
-        alert('Slot Bersurai pada hari Jumaat tidak boleh ditukar ganti.');
-        return;
+      if (isFreeMatrixMode && freeMatrixConfig) {
+        const targetClsId = activeVersion === 'CLASS' ? selectedClassId : (customClassId || swapSourceSlot.classId || '');
+        const classCells = getEffectiveMatrixCellsForClass(freeMatrixConfig, targetClsId);
+        const targetCell = classCells[`${dayIndex}_${slotIndex}`];
+        if (targetCell && targetCell.type !== 'PDP') {
+          alert(`Slot ini telah dikunci sebagai "${targetCell.label || targetCell.type}" di Langkah 2 dan tidak boleh ditukar ganti.`);
+          return;
+        }
+      } else {
+        const r1 = effectiveGridConfig.recessGroup1Slot || 5;
+        const r2 = effectiveGridConfig.recessGroup2Slot || 6;
+        if (slotIndex === r1 || (effectiveGridConfig.recessMode === 'STAGGERED' && slotIndex === r2)) {
+          alert('Slot Rehat adalah waktu tetap dan tidak boleh ditukar ganti.');
+          return;
+        }
+        if (dayIndex === 5 && slotIndex === 10) {
+          alert('Slot Bersurai pada hari Jumaat tidak boleh ditukar ganti.');
+          return;
+        }
+
+        const kokuCfg = effectiveGridConfig?.cocurricularConfig;
+        if (kokuCfg?.enabled && dayIndex === Number(kokuCfg.day || 3) && slotIndex >= Number(kokuCfg.startSlot || 8) && slotIndex < (Number(kokuCfg.startSlot || 8) + Number(kokuCfg.slotCount || 2))) {
+          alert('Slot Kokurikulum adalah waktu terkunci dan tidak boleh ditukar ganti.');
+          return;
+        }
       }
 
-      const kokuCfg = effectiveGridConfig?.cocurricularConfig;
-      if (kokuCfg?.enabled && dayIndex === Number(kokuCfg.day || 3) && slotIndex >= Number(kokuCfg.startSlot || 8) && slotIndex < (Number(kokuCfg.startSlot || 8) + Number(kokuCfg.slotCount || 2))) {
-        alert('Slot Kokurikulum adalah waktu terkunci dan tidak boleh ditukar ganti.');
-        return;
-      }
-
-      // Kenal pasti entri yang ingin dipindahkan dari slot sumber
       let sourceEntriesToMove: TimetableEntry[] = [];
       if (activeVersion === 'CLASS') {
         sourceEntriesToMove = entries.filter(e => e.classId === selectedClassId && e.timeSlotId === sourceKey);
       } else if (activeVersion === 'TEACHER') {
         sourceEntriesToMove = entries.filter(e => isMatchingTeacher(e.teacherId) && e.timeSlotId === sourceKey);
       } else {
-        const targetClass = customClassId || swapSourceSlot.classId || (classes[0]?.id || 'c1');
+        const targetClass = customClassId || swapSourceSlot.classId || (activeClasses[0]?.id || 'c1');
         sourceEntriesToMove = entries.filter(e => e.classId === targetClass && e.timeSlotId === sourceKey);
       }
 
-      // Kenal pasti entri sasaran yang akan ditukar balik ke slot sumber (jika ada)
       let targetEntriesToSwap: TimetableEntry[] = [];
       if (activeVersion === 'CLASS') {
         targetEntriesToSwap = entries.filter(e => e.classId === selectedClassId && e.timeSlotId === targetKey);
       } else if (activeVersion === 'TEACHER') {
         targetEntriesToSwap = entries.filter(e => isMatchingTeacher(e.teacherId) && e.timeSlotId === targetKey);
       } else {
-        const targetClass = customClassId || swapSourceSlot.classId || (classes[0]?.id || 'c1');
+        const targetClass = customClassId || swapSourceSlot.classId || (activeClasses[0]?.id || 'c1');
         targetEntriesToSwap = entries.filter(e => e.classId === targetClass && e.timeSlotId === targetKey);
       }
 
-      // 4. JALANKAN SEMAKAN KESELAMATAN 3-DIMENSI (TRIPLE-LOCK GUARD)
       const targetConflict = checkTripleLockConflict(sourceEntriesToMove, dayIndex, slotIndex, targetEntriesToSwap);
       if (targetConflict.hasConflict) {
         alert(targetConflict.message);
@@ -904,7 +1135,7 @@ export default function Step6MasterGrid({
           return item;
         });
       } else if (activeVersion === 'MASTER_ALL') {
-        const targetClass = customClassId || swapSourceSlot.classId || (classes[0]?.id || 'c1');
+        const targetClass = customClassId || swapSourceSlot.classId || (activeClasses[0]?.id || 'c1');
         updated = entries.map(item => {
           if (item.classId === targetClass) {
             if (item.timeSlotId === sourceKey) return { ...item, timeSlotId: targetKey };
@@ -936,24 +1167,76 @@ export default function Step6MasterGrid({
   const handleSaveModalEntry = (updated: Partial<TimetableEntry>) => {
     if (!activeModalEntry) return;
 
-    // Semak sekiranya guru baharu bertindih pada slot waktu yang sama di kelas lain
-    if (updated.teacherId && updated.teacherId !== activeModalEntry.entry.teacherId && updated.teacherId !== 'ALL_TEACHERS') {
+    const slotTimeId = activeModalEntry.entry.timeSlotId;
+    const origEntry = activeModalEntry.entry;
+
+    if (updated.teacherId && updated.teacherId !== origEntry.teacherId && updated.teacherId !== 'ALL_TEACHERS') {
       const clash = entries.find(e => 
-        e.timeSlotId === activeModalEntry.entry.timeSlotId && 
-        e.id !== activeModalEntry.entry.id && 
+        e.timeSlotId === slotTimeId && 
+        e.id !== origEntry.id && 
         (e.teacherId === updated.teacherId)
       );
       if (clash) {
-        const confCls = classes.find(c => c.id === clash.classId);
+        const confCls = activeClasses.find(c => c.id === clash.classId);
         const tObj = teachers.find(t => t.id === updated.teacherId || t.code === updated.teacherId);
         alert(`⛔ PERTINDIHAN GURU:\nGuru ${tObj?.fullName || updated.teacherId} sudah mengajar subjek ${clash.subjectId} di kelas ${confCls?.name || ''} pada slot ini!`);
         return;
       }
     }
 
-    const updatedList = entries.map(e => e.id === activeModalEntry.entry.id ? { ...e, ...updated } : e);
+    // Semakan pertindihan bilik apabila bilik ditetapkan atau diubah
+    const nextRoomId = updated.roomId !== undefined ? updated.roomId : origEntry.roomId;
+    if (nextRoomId) {
+      const targetSubjectUpper = (updated.subjectId || origEntry.subjectId || '').trim().toUpperCase();
+      const roomClash = entries.find(e => {
+        if (e.timeSlotId !== slotTimeId) return false;
+        if (e.classId === origEntry.classId && e.subjectId === origEntry.subjectId) return false;
+
+        const otherEffectiveRoom = e.roomId || activeClasses.find(c => c.id === e.classId)?.homeroomId;
+        if (otherEffectiveRoom !== nextRoomId) return false;
+
+        const otherSubjUpper = (e.subjectId || '').trim().toUpperCase();
+        if (targetSubjectUpper === otherSubjUpper && isFreeMatrixMode) {
+          const cfg1 = temuAssignmentsMap[`${origEntry.classId}__${targetSubjectUpper}`];
+          const cfg2 = temuAssignmentsMap[`${e.classId}__${otherSubjUpper}`];
+          if (cfg1?.isConcurrentHalaqah && cfg2?.isConcurrentHalaqah) {
+            return false;
+          }
+        }
+
+        return true;
+      });
+
+      if (roomClash) {
+        const rm = rooms.find(r => r.id === nextRoomId);
+        const confCls = activeClasses.find(c => c.id === roomClash.classId);
+        const confTeacher = teachers.find(t => t.id === roomClash.teacherId || t.code === roomClash.teacherId);
+        alert(`⛔ PERTINDIHAN BILIK FIZIKAL:\nBilik ${rm?.name || 'ini'} sedang digunakan oleh ${confCls?.name || 'Kelas Lain'} bagi subjek ${roomClash.subjectId} (${confTeacher?.fullName || roomClash.teacherId || 'Guru'}) pada waktu ini!`);
+        return;
+      }
+    }
+
+    const updatedList = entries.map(e => {
+      if (e.id === origEntry.id) {
+        return { ...e, ...updated, roomId: nextRoomId || null };
+      }
+      if (
+        e.classId === origEntry.classId &&
+        e.timeSlotId === slotTimeId &&
+        e.subjectId === origEntry.subjectId &&
+        updated.roomId !== undefined
+      ) {
+        return { ...e, roomId: nextRoomId || null };
+      }
+      return e;
+    });
+
     setEntries(updatedList);
     setActiveModalEntry(null);
+
+    if (typeof restProps.setEntries === 'function') restProps.setEntries(updatedList);
+    if (typeof restProps.setTimetableEntries === 'function') restProps.setTimetableEntries(updatedList);
+    if (typeof restProps.onUpdate === 'function') restProps.onUpdate(updatedList);
   };
 
   const handleDeleteCurrentModalEntry = () => {
@@ -983,41 +1266,37 @@ export default function Step6MasterGrid({
     }
 
     const timeSlotId = `d${addingSlotLocation.day}_s${addingSlotLocation.slot}`;
-    const targetClassId = activeVersion === 'CLASS' ? selectedClassId : (classes[0]?.id || 'c1');
+    const targetClassId = activeVersion === 'CLASS' ? selectedClassId : (activeClasses[0]?.id || 'c1');
     const pssRoomId = rooms.find(r => r.roomType === 'LIBRARY')?.id;
-    const targetRoomId = newIsNilam ? (pssRoomId || newRoomId || null) : (newRoomId || classes.find(c => c.id === targetClassId)?.homeroomId || null);
+    const targetRoomId = newIsNilam ? (pssRoomId || newRoomId || null) : (newRoomId || activeClasses.find(c => c.id === targetClassId)?.homeroomId || null);
 
-    // Semak kelayakan sebelum menyimpan slot manual baru
     const existingAtTarget = entries.filter(e => e.timeSlotId === timeSlotId);
 
-    // 1. Semak kelas
     const classClash = existingAtTarget.find(e => e.classId === targetClassId);
     if (classClash) {
-      const cls = classes.find(c => c.id === targetClassId);
+      const cls = activeClasses.find(c => c.id === targetClassId);
       const tObj = teachers.find(t => t.id === classClash.teacherId || t.code === classClash.teacherId);
       alert(`⛔ PERTINDIHAN KELAS:\nKelas ${cls?.name || ''} sudah mempunyai subjek ${classClash.subjectId} (${tObj?.fullName || classClash.teacherId}) pada waktu ini!`);
       return;
     }
 
-    // 2. Semak bilik fizikal
     if (targetRoomId) {
       const roomClash = existingAtTarget.find(e => {
-        const eRoom = e.roomId || classes.find(c => c.id === e.classId)?.homeroomId;
+        const eRoom = e.roomId || activeClasses.find(c => c.id === e.classId)?.homeroomId;
         return eRoom === targetRoomId;
       });
       if (roomClash) {
         const rm = rooms.find(r => r.id === targetRoomId);
-        const confCls = classes.find(c => c.id === roomClash.classId);
+        const confCls = activeClasses.find(c => c.id === roomClash.classId);
         alert(`⛔ PERTINDIHAN BILIK:\nBilik ${rm?.name || ''} sedang digunakan oleh ${confCls?.name || ''} (${roomClash.subjectId}) pada waktu ini!`);
         return;
       }
     }
 
-    // 3. Semak guru
     const teacherClash = existingAtTarget.find(e => e.teacherId === newTeacherId && e.teacherId !== 'ALL_TEACHERS');
     if (teacherClash) {
       const tObj = teachers.find(t => t.id === newTeacherId || t.code === newTeacherId);
-      const confCls = classes.find(c => c.id === teacherClash.classId);
+      const confCls = activeClasses.find(c => c.id === teacherClash.classId);
       alert(`⛔ PERTINDIHAN GURU:\nGuru ${tObj?.fullName || newTeacherId} sedang mengajar kelas ${confCls?.name || ''} (${teacherClash.subjectId}) pada waktu ini!`);
       return;
     }
@@ -1088,74 +1367,146 @@ export default function Step6MasterGrid({
       );
     }
 
-    const kokuCfg = effectiveGridConfig?.cocurricularConfig;
-    const isConfiguredKoku = Boolean(
-      kokuCfg?.enabled &&
-      dayIndex === Number(kokuCfg.day || 3) &&
-      mappedSlot >= Number(kokuCfg.startSlot || 8) &&
-      mappedSlot < (Number(kokuCfg.startSlot || 8) + Number(kokuCfg.slotCount || 2))
-    );
-    const hasKokuEntry = activeEntries.some(e => e.isCocurricular || e.subjectId === 'KOKU');
+    // =====================================================================
+    // CABANG 1: MOD TETAPAN BEBAS (HANYA UNTUK KELAS YANG DIJANA)
+    // =====================================================================
+    if (isFreeMatrixMode) {
+      const isClassGenerated = activeClassIdSet.has(currentClassId);
+      const recessEntry = activeEntries.find(e => (e as any).isRecess || e.subjectId === 'R1' || e.subjectId === 'R2');
+      const classSpecificCells = isClassGenerated ? getEffectiveMatrixCellsForClass(freeMatrixConfig, currentClassId) : {};
+      const rawMatrixCell = classSpecificCells[`${dayIndex}_${mappedSlot}`];
 
-    if (isConfiguredKoku || hasKokuEntry) {
-      const kEntry = activeEntries.find(e => e.isCocurricular || e.subjectId === 'KOKU');
-      return {
-        type: 'KOKU',
-        label: 'KOKU',
-        entry: kEntry,
-        mergeKey: 'KOKU',
-        canMerge: true,
-      };
-    }
-
-    if (!isPdprActive) {
-      const r1 = effectiveGridConfig.recessGroup1Slot || 5;
-      const r2 = effectiveGridConfig.recessGroup2Slot || 6;
-      const lunchSlot = Number(effectiveGridConfig.lunchPrayerSlot) || 11;
-
-      if (activeVersion === 'CLASS' || targetClassId) {
-        const cls = classes.find(c => c.id === currentClassId);
-        const stage = cls?.academicStage;
-        if (effectiveGridConfig.recessMode === 'STAGGERED') {
-          if (stage === 'STAGE_1' && mappedSlot === r1) {
-            return { type: 'REHAT', label: isFlexibleActive ? 'Rehat' : 'Rehat T1', mergeKey: 'REHAT_T1', canMerge: false };
-          }
-          if (stage === 'STAGE_2' && mappedSlot === r2) {
-            return { type: 'REHAT', label: isFlexibleActive ? 'Rehat' : 'Rehat T2', mergeKey: 'REHAT_T2', canMerge: false };
-          }
-        } else if (mappedSlot === r1) {
-          return { type: 'REHAT', label: 'Rehat', mergeKey: 'REHAT', canMerge: false };
-        }
-        if (totalSlots >= 13 && mappedSlot === lunchSlot) {
-          return { type: 'REHAT', label: 'Zohor', mergeKey: 'ZOHOR', canMerge: false };
-        }
-        if (dayIndex === 5 && mappedSlot === 10) {
-          return { type: 'DISMISS', label: 'Bersurai', mergeKey: 'DISMISS', canMerge: false };
-        }
+      if (recessEntry || rawMatrixCell?.type === 'R1' || rawMatrixCell?.type === 'R2') {
+        const lbl = (recessEntry as any)?.customLabel || recessEntry?.subjectId || rawMatrixCell?.label || rawMatrixCell?.type || 'R1';
+        return {
+          type: 'REHAT',
+          label: lbl,
+          entry: recessEntry,
+          mergeKey: `FREE_REHAT_${lbl}`,
+          canMerge: true,
+        };
       }
 
-      if (activeVersion === 'TEACHER' && !targetClassId && activeEntries.length === 0) {
-        if (mappedSlot === r1) {
-          return { type: 'REHAT', label: isFlexibleActive ? 'Rehat' : 'Rehat T1', mergeKey: 'REHAT_T1', canMerge: false };
+      const dismissEntry = activeEntries.find(e => e.subjectId === 'BERSURAI');
+      if (dismissEntry || rawMatrixCell?.type === 'OFF') {
+        const lbl = (dismissEntry as any)?.customLabel || rawMatrixCell?.label || 'Tamat';
+        return {
+          type: 'DISMISS',
+          label: lbl,
+          entry: dismissEntry,
+          mergeKey: `FREE_DISMISS_${lbl}`,
+          canMerge: true,
+        };
+      }
+
+      const kokuEntry = activeEntries.find(e => e.isCocurricular || e.subjectId === 'KOKU');
+      if (kokuEntry || rawMatrixCell?.type === 'KOKO') {
+        const lbl = (kokuEntry as any)?.customLabel || rawMatrixCell?.label || 'KOKU';
+        return {
+          type: 'KOKU',
+          label: lbl,
+          entry: kokuEntry,
+          mergeKey: `FREE_KOKU_${lbl}`,
+          canMerge: true,
+        };
+      }
+
+      if (activeEntries.length === 0 && rawMatrixCell?.type === 'TEMU' && (activeVersion === 'CLASS' || targetClassId)) {
+        const lbl = rawMatrixCell.label || 'TEMU';
+        const upperLbl = lbl.trim().toUpperCase();
+        const step4TemuCfg = temuAssignmentsMap[`${currentClassId}__${upperLbl}`];
+        return {
+          type: 'ENTRY',
+          entry: {
+            id: `preview_temu_${dayIndex}_${mappedSlot}`,
+            timetableId: 'master',
+            classId: currentClassId,
+            timeSlotId,
+            subjectId: lbl,
+            teacherId: 'ALL_TEACHERS',
+            roomId: step4TemuCfg?.roomId || null,
+            blockInstanceId: `prev_${dayIndex}_${mappedSlot}`,
+            isLocked: true,
+          },
+          mergeKey: `FREE_TEMU_${lbl}`,
+          canMerge: true,
+        };
+      }
+    } else {
+      // =====================================================================
+      // CABANG 2: MOD STANDARD (ALIRAN ASAL 100% TIDAK DIUBAH)
+      // =====================================================================
+      const kokuCfg = effectiveGridConfig?.cocurricularConfig;
+      const isConfiguredKoku = Boolean(
+        kokuCfg?.enabled &&
+        dayIndex === Number(kokuCfg.day || 3) &&
+        mappedSlot >= Number(kokuCfg.startSlot || 8) &&
+        mappedSlot < (Number(kokuCfg.startSlot || 8) + Number(kokuCfg.slotCount || 2))
+      );
+      const hasKokuEntry = activeEntries.some(e => e.isCocurricular || e.subjectId === 'KOKU');
+
+      if (isConfiguredKoku || hasKokuEntry) {
+        const kEntry = activeEntries.find(e => e.isCocurricular || e.subjectId === 'KOKU');
+        return {
+          type: 'KOKU',
+          label: 'KOKU',
+          entry: kEntry,
+          mergeKey: 'KOKU',
+          canMerge: true,
+        };
+      }
+
+      if (!isPdprActive) {
+        const r1 = effectiveGridConfig.recessGroup1Slot || 5;
+        const r2 = effectiveGridConfig.recessGroup2Slot || 6;
+        const lunchSlot = Number(effectiveGridConfig.lunchPrayerSlot) || 11;
+
+        if (activeVersion === 'CLASS' || targetClassId) {
+          const cls = activeClasses.find(c => c.id === currentClassId);
+          const stage = cls?.academicStage;
+          if (effectiveGridConfig.recessMode === 'STAGGERED') {
+            if (stage === 'STAGE_1' && mappedSlot === r1) {
+              return { type: 'REHAT', label: isFlexibleActive ? 'Rehat' : 'Rehat T1', mergeKey: 'REHAT_T1', canMerge: false };
+            }
+            if (stage === 'STAGE_2' && mappedSlot === r2) {
+              return { type: 'REHAT', label: isFlexibleActive ? 'Rehat' : 'Rehat T2', mergeKey: 'REHAT_T2', canMerge: false };
+            }
+          } else if (mappedSlot === r1) {
+            return { type: 'REHAT', label: 'Rehat', mergeKey: 'REHAT', canMerge: false };
+          }
+          if (totalSlots >= 13 && mappedSlot === lunchSlot) {
+            return { type: 'REHAT', label: 'Zohor', mergeKey: 'ZOHOR', canMerge: false };
+          }
+          if (dayIndex === 5 && mappedSlot === 10) {
+            return { type: 'DISMISS', label: 'Bersurai', mergeKey: 'DISMISS', canMerge: false };
+          }
         }
-        if (effectiveGridConfig.recessMode === 'STAGGERED' && mappedSlot === r2) {
-          return { type: 'REHAT', label: isFlexibleActive ? 'Rehat' : 'Rehat T2', mergeKey: 'REHAT_T2', canMerge: false };
-        }
-        if (totalSlots >= 13 && mappedSlot === lunchSlot) {
-          return { type: 'REHAT', label: 'Zohor', mergeKey: 'ZOHOR', canMerge: false };
-        }
-        if (dayIndex === 5 && mappedSlot === 10) {
-          return { type: 'DISMISS', label: 'Bersurai', mergeKey: 'DISMISS', canMerge: false };
+
+        if (activeVersion === 'TEACHER' && !targetClassId && activeEntries.length === 0) {
+          if (mappedSlot === r1) {
+            return { type: 'REHAT', label: isFlexibleActive ? 'Rehat' : 'Rehat T1', mergeKey: 'REHAT_T1', canMerge: false };
+          }
+          if (effectiveGridConfig.recessMode === 'STAGGERED' && mappedSlot === r2) {
+            return { type: 'REHAT', label: isFlexibleActive ? 'Rehat' : 'Rehat T2', mergeKey: 'REHAT_T2', canMerge: false };
+          }
+          if (totalSlots >= 13 && mappedSlot === lunchSlot) {
+            return { type: 'REHAT', label: 'Zohor', mergeKey: 'ZOHOR', canMerge: false };
+          }
+          if (dayIndex === 5 && mappedSlot === 10) {
+            return { type: 'DISMISS', label: 'Bersurai', mergeKey: 'DISMISS', canMerge: false };
+          }
         }
       }
     }
 
     if (activeEntries.length > 1 && (activeVersion === 'CLASS' || targetClassId)) {
       const codes = activeEntries.map(e => e.subjectId).sort().join('_');
+      const teacherKeys = activeEntries.map(e => e.teacherId || '').sort().join('_');
+      const roomKeys = activeEntries.map(e => e.roomId || '').sort().join('_');
       return {
         type: 'PARALLEL_ENTRY',
         entriesList: activeEntries,
-        mergeKey: `PARALLEL_${codes}`,
+        mergeKey: `PARALLEL_${codes}_${teacherKeys}_${roomKeys}`,
         canMerge: true,
       };
     }
@@ -1163,10 +1514,12 @@ export default function Step6MasterGrid({
     if (activeEntries.length > 0) {
       const single = activeEntries[0];
       const mode = pdprModeMap[single.id] || (mappedSlot % 2 === 1 ? 'ONLINE' : 'MODUL');
-      const mergeKey = `${single.subjectId}__${single.classId}__${single.teacherId}__${single.roomId || ''}__${single.isNilam ? '1' : '0'}__${isPdprActive ? mode : ''}`;
+      const classKeys = activeEntries.map(e => e.classId).sort().join('_');
+      const mergeKey = `${single.subjectId}__${classKeys}__${single.teacherId}__${single.roomId || ''}__${single.isNilam ? '1' : '0'}__${isPdprActive ? mode : ''}`;
       return {
         type: 'ENTRY',
         entry: single,
+        entriesList: activeEntries,
         mergeKey,
         canMerge: true,
       };
@@ -1216,12 +1569,15 @@ export default function Step6MasterGrid({
 
   const renderMergedCell = (dayNum: number, item: { startSlot: number; span: number; data: SlotCellData }, targetClassId?: string) => {
     if (item.data.type === 'REHAT') {
+      const isR2 = item.data.label === 'R2' || item.data.label === 'Zohor';
+      const bgHex = isR2 ? '#ffedd5' : '#fef08a';
+      const txtHex = isR2 ? '#9a3412' : '#854d0e';
       return (
         <td
           key={item.startSlot}
           colSpan={item.span}
           style={{
-            backgroundColor: '#fef08a',
+            backgroundColor: bgHex,
             borderRight: '1px solid #cbd5e1',
             borderBottom: '1px solid #cbd5e1',
             padding: '0',
@@ -1238,16 +1594,21 @@ export default function Step6MasterGrid({
             flexDirection: 'column',
             alignItems: 'center',
             justifyContent: 'center',
-            backgroundColor: '#fef08a',
-            color: '#854d0e',
+            backgroundColor: bgHex,
+            color: txtHex,
             padding: '4px 2px',
             WebkitPrintColorAdjust: 'exact',
             printColorAdjust: 'exact',
           }}>
-            <span style={{ fontSize: '0.62rem', lineHeight: 1 }}>{item.data.label === 'Zohor' ? '🍛' : '🥪'}</span>
-            <span style={{ fontSize: '0.56rem', fontWeight: 700, marginTop: '2px', textTransform: 'uppercase', letterSpacing: '0.3px' }}>
+            <span style={{ fontSize: '0.66rem', lineHeight: 1 }}>{isR2 ? '🕌' : '🥪'}</span>
+            <span style={{ fontSize: '0.62rem', fontWeight: 800, marginTop: '2px', textTransform: 'uppercase', letterSpacing: '0.3px' }}>
               {item.data.label}
             </span>
+            {item.span > 1 && (
+              <span style={{ fontSize: '0.50rem', opacity: 0.85, marginTop: '1px' }}>
+                ({getSpanTimeRange(item.startSlot, item.span)})
+              </span>
+            )}
           </div>
         </td>
       );
@@ -1267,21 +1628,22 @@ export default function Step6MasterGrid({
             verticalAlign: 'middle',
             color: '#64748b',
             fontSize: '0.66rem',
-            fontWeight: 600
+            fontWeight: 700
           }}
         >
-          🕌 Bersurai
+          🕌 {item.data.label || 'Bersurai'}
         </td>
       );
     }
 
     if (item.data.type === 'KOKU') {
+      const displayLabel = item.data.label || 'KOKU';
       return (
         <td
           key={item.startSlot}
           colSpan={item.span}
           style={{
-            backgroundColor: '#e0f2fe',
+            backgroundColor: isFreeMatrixMode ? '#f3e8ff' : '#e0f2fe',
             borderRight: '1px solid #cbd5e1',
             borderBottom: '1px solid #cbd5e1',
             padding: '2px',
@@ -1293,9 +1655,9 @@ export default function Step6MasterGrid({
           onClick={() => handleCellClick(dayNum, item.startSlot, item.data.entry, targetClassId)}
         >
           <div style={{
-            backgroundColor: '#e0f2fe',
-            color: '#0369a1',
-            border: '1px solid #bae6fd',
+            backgroundColor: isFreeMatrixMode ? '#f3e8ff' : '#e0f2fe',
+            color: isFreeMatrixMode ? '#6b21a8' : '#0369a1',
+            border: isFreeMatrixMode ? '1px solid #d8b4fe' : '1px solid #bae6fd',
             borderRadius: '8px',
             textAlign: 'center',
             padding: '6px 4px',
@@ -1306,10 +1668,10 @@ export default function Step6MasterGrid({
             alignItems: 'center'
           }}>
             <div style={{ fontWeight: 800, fontSize: '0.70rem' }}>
-              ⚽ KOKU {item.span > 1 && <span style={{ fontSize: '0.55rem', fontWeight: 600, opacity: 0.85 }}>({getSpanTimeRange(item.startSlot, item.span)})</span>}
+              ⚽ {displayLabel} {item.span > 1 && <span style={{ fontSize: '0.55rem', fontWeight: 600, opacity: 0.85 }}>({getSpanTimeRange(item.startSlot, item.span)})</span>}
             </div>
-            <div style={{ fontSize: '0.58rem', color: '#0369a1', fontWeight: 500, marginTop: '2px' }}>
-              {isPdprActive ? '[Modul]' : (activeVersion === 'CLASS' ? 'Aktiviti Padang' : 'Pengawasan')}
+            <div style={{ fontSize: '0.58rem', opacity: 0.85, fontWeight: 600, marginTop: '2px' }}>
+              {isPdprActive ? '[Modul]' : (activeVersion === 'CLASS' ? 'Kokurikulum' : 'Pengawasan')}
             </div>
           </div>
         </td>
@@ -1321,7 +1683,6 @@ export default function Step6MasterGrid({
       let isSwapConflict = false;
       let swapConflictReason = '';
 
-      // SEMAKAN VISUAL: Jika dalam Mod Swap, periksa jika petak ini bertindih untuk subjek yang dipindahkan
       if (isTargetForSwap && swapSourceSlot) {
         let movingSub = entries.filter(e => {
           if (activeVersion === 'CLASS') return e.classId === selectedClassId && e.timeSlotId === `d${swapSourceSlot.day}_s${swapSourceSlot.slot}`;
@@ -1370,7 +1731,7 @@ export default function Step6MasterGrid({
               display: 'flex', 
               alignItems: 'center', 
               justifyContent: 'center', 
-              gap: '3px',
+              gap: '3px', 
               color: isTargetForSwap 
                 ? (isSwapConflict ? '#dc2626' : '#15803d') 
                 : '#94a3b8' 
@@ -1402,6 +1763,71 @@ export default function Step6MasterGrid({
 
     if (item.data.type === 'PARALLEL_ENTRY' && item.data.entriesList) {
       const list = item.data.entriesList;
+      const uniqueSubjects = Array.from(new Set(list.map(e => e.subjectId)));
+
+      if (uniqueSubjects.length === 1) {
+        const subjCode = uniqueSubjects[0];
+        const cStyle = getSubjectColorStyle(subjCode);
+        const parallelRoom = rooms.find(r => r.id === list[0]?.roomId);
+        const teacherNamesOrCodes = list
+          .map(en => {
+            const tc = teachers.find(t => t.id === en.teacherId || t.code === en.teacherId);
+            if (!tc) return en.teacherId && en.teacherId !== 'ALL_TEACHERS' ? en.teacherId : null;
+            return tc.fullName.split(' ')[0];
+          })
+          .filter(Boolean);
+
+        return (
+          <td
+            key={item.startSlot}
+            colSpan={item.span}
+            style={{
+              borderRight: '1px solid #cbd5e1',
+              borderBottom: '1px solid #cbd5e1',
+              padding: '2px',
+              verticalAlign: 'middle',
+              backgroundColor: cStyle.bg,
+            }}
+          >
+            <div
+              style={{
+                backgroundColor: cStyle.bg,
+                border: `1px solid ${cStyle.border}`,
+                borderRadius: '8px',
+                padding: '5px 6px',
+                minHeight: '48px',
+                display: 'flex',
+                flexDirection: 'column',
+                justifyContent: 'center',
+                alignItems: 'center',
+                textAlign: 'center',
+                cursor: 'pointer'
+              }}
+              onClick={() => handleCellClick(dayNum, item.startSlot, list[0], targetClassId)}
+            >
+              <div style={{ fontWeight: 800, fontSize: '0.74rem', color: cStyle.color }}>
+                {subjCode}{' '}
+                {item.span > 1 && (
+                  <span style={{ fontSize: '0.55rem', fontWeight: 600, opacity: 0.85 }}>
+                    ({getSpanTimeRange(item.startSlot, item.span)})
+                  </span>
+                )}
+              </div>
+              {teacherNamesOrCodes.length > 0 && (
+                <div style={{ fontSize: '0.56rem', color: cStyle.color, fontWeight: 600, marginTop: '2px', lineHeight: 1.2 }}>
+                  {teacherNamesOrCodes.join(' / ')}
+                </div>
+              )}
+              {parallelRoom && !isPdprActive && (
+                <div style={{ fontSize: '0.54rem', color: cStyle.color, opacity: 0.85, marginTop: '2px' }}>
+                  {formatRoomShortName(parallelRoom.name)}
+                </div>
+              )}
+            </div>
+          </td>
+        );
+      }
+
       return (
         <td
           key={item.startSlot}
@@ -1463,12 +1889,27 @@ export default function Step6MasterGrid({
     const single = item.data.entry!;
     const teacher = teachers.find(t => t.id === single.teacherId || t.code === single.teacherId);
     const room = rooms.find(r => r.id === single.roomId);
-    const targetClass = classes.find(c => c.id === single.classId);
+    const targetClass = activeClasses.find(c => c.id === single.classId) || classes.find(c => c.id === single.classId);
 
     const isSelectedForSwap = swapSourceSlot?.day === dayNum && swapSourceSlot?.slot === item.startSlot && (!targetClassId || swapSourceSlot?.classId === targetClassId);
     const isNilamSlot = single.isNilam || room?.roomType === 'LIBRARY';
     const colorStyle = getSubjectColorStyle(single.subjectId, isNilamSlot, single.isCocurricular);
     const currentPdprMode = pdprModeMap[single.id] || (item.startSlot % 2 === 1 ? 'ONLINE' : 'MODUL');
+
+    const teacherDisplayLabel = single.teacherId === 'ALL_TEACHERS'
+      ? 'Semua Guru'
+      : (teacher?.code || 'Tiada Guru');
+
+    const multiClassNames =
+      activeVersion === 'TEACHER' && item.data.entriesList && item.data.entriesList.length > 1
+        ? Array.from(
+            new Set(
+              item.data.entriesList
+                .map(en => activeClasses.find(c => c.id === en.classId)?.name)
+                .filter(Boolean)
+            )
+          ).join(' / ')
+        : (targetClass?.name || 'Semua Kelas');
 
     return (
       <td
@@ -1544,7 +1985,7 @@ export default function Step6MasterGrid({
           </div>
 
           <div className={styles.cellTeacher} style={{ color: colorStyle.color, fontSize: '0.60rem', fontWeight: 600, marginTop: '2px' }}>
-            {activeVersion === 'CLASS' ? (teacher?.code || 'Tiada Guru') : (targetClass?.name || 'Semua Kelas')}
+            {activeVersion === 'CLASS' ? teacherDisplayLabel : multiClassNames}
           </div>
 
           {room && !isPdprActive && (
@@ -1557,31 +1998,61 @@ export default function Step6MasterGrid({
     );
   };
 
-  const selectedClassObj = classes.find(c => c.id === selectedClassId);
+  const selectedClassObj = activeClasses.find(c => c.id === selectedClassId);
 
   return (
-    <div style={{
-      background: '#f1f5f9',
-      minHeight: '100vh',
-      padding: '0.85rem',
-      fontFamily: '-apple-system, BlinkMacSystemFont, "Plus Jakarta Sans", "Inter", sans-serif'
-    }}>
+    <div
+      className="timetable-print-root"
+      style={{
+        background: '#f1f5f9',
+        minHeight: '100vh',
+        padding: '0.85rem',
+        fontFamily: '-apple-system, BlinkMacSystemFont, "Plus Jakarta Sans", "Inter", sans-serif'
+      }}
+    >
       
-      {/* GAYA CETAK GLOBAL */}
+      {/* GAYA CETAK GLOBAL (SERASI FIREFOX & CHROME A4 LANSKAP) */}
       <style dangerouslySetInnerHTML={{ __html: `
         @media print {
           @page {
-            size: A4 landscape !important;
-            margin: 3mm 5mm !important;
+            size: A4 landscape;
+            margin: 4mm 5mm;
           }
-          body, html {
+          html, body, main {
             background: #ffffff !important;
             color: #000000 !important;
             padding: 0 !important;
             margin: 0 !important;
+            height: auto !important;
+            min-height: 0 !important;
+            overflow: visible !important;
+            display: block !important;
             font-family: Arial, -apple-system, sans-serif !important;
             -webkit-print-color-adjust: exact !important;
             print-color-adjust: exact !important;
+          }
+          .timetable-print-root {
+            background: #ffffff !important;
+            padding: 0 !important;
+            margin: 0 !important;
+            min-height: 0 !important;
+            overflow: visible !important;
+            display: block !important;
+          }
+          .timetable-print-card {
+            border: none !important;
+            box-shadow: none !important;
+            padding: 0 !important;
+            margin: 0 !important;
+            overflow: visible !important;
+            display: block !important;
+          }
+          .timetable-print-grid-wrap {
+            overflow: visible !important;
+            border: 1px solid #94a3b8 !important;
+            border-radius: 0 !important;
+            width: 100% !important;
+            display: block !important;
           }
           * {
             -webkit-print-color-adjust: exact !important;
@@ -1604,25 +2075,35 @@ export default function Step6MasterGrid({
           }
           .print-only-header {
             display: block !important;
-            margin-bottom: 2px !important;
+            visibility: visible !important;
+            margin-bottom: 4px !important;
             border-bottom: 1.5px solid #000000 !important;
-            padding-bottom: 2px !important;
+            padding-bottom: 3px !important;
           }
           .print-only-dash {
             display: block !important;
+            visibility: visible !important;
             text-align: center !important;
             color: #94a3b8 !important;
-            font-size: 0.70rem !important;
+            font-size: 0.65rem !important;
           }
           .print-only-footer {
             display: block !important;
-            margin-top: 4px !important;
+            visibility: visible !important;
+            margin-top: 6px !important;
             page-break-inside: avoid !important;
           }
-          table {
-            page-break-inside: avoid !important;
+          .timetable-print-grid-wrap table {
             width: 100% !important;
+            table-layout: fixed !important;
             border-collapse: collapse !important;
+            font-size: 0.56rem !important;
+          }
+          .timetable-print-grid-wrap th,
+          .timetable-print-grid-wrap td {
+            padding: 1px !important;
+            word-break: break-word !important;
+            overflow-wrap: break-word !important;
           }
         }
       `}} />
@@ -1631,12 +2112,12 @@ export default function Step6MasterGrid({
       <div className="print-only-header" style={{ display: 'none' }}>
         <div style={{ textAlign: 'center' }}>
           <h2 style={{ fontSize: '1.05rem', fontWeight: 800, margin: 0, textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-            SK DATO&apos; MOHD SAID, NILAI
+            JADUAL WAKTU PERSEKOLAHAN
           </h2>
           <h3 style={{ fontSize: '0.80rem', fontWeight: 700, margin: '1px 0', textTransform: 'uppercase', color: '#1e3a8a' }}>
             {isPdprActive 
               ? `Jadual Waktu Pengajaran dan Pembelajaran di Rumah (PdPR) — ${activeVersion === 'CLASS' ? `Kelas ${selectedClassObj?.name}` : `Persendirian Guru`}`
-              : (activeVersion === 'MASTER_ALL' ? `Jadual Waktu Induk Sekolah — Hari ${daysOfWeek[masterDayFilter - 1]}` : (activeVersion === 'CLASS' ? `Jadual Waktu Kelas: ${selectedClassObj?.name}` : `Jadual Waktu Persendirian Guru`))
+              : (activeVersion === 'MASTER_ALL' ? `Jadual Waktu Induk Sekolah — Hari ${daysOfWeek[masterDayFilter - 1]}` : (activeVersion === 'CLASS' ? `Jadual Waktu Kelas: ${selectedClassObj?.name}` : `Jadual Waktu Persendirian Guru: ${selectedTeacherObj?.fullName}`))
             }
           </h3>
         </div>
@@ -1644,7 +2125,7 @@ export default function Step6MasterGrid({
 
       {/* TOAST SWAP */}
       {swapToast && (
-        <div style={{ position: 'fixed', top: '16px', right: '16px', backgroundColor: '#15803d', color: '#ffffff', padding: '0.6rem 1.2rem', borderRadius: '8px', boxShadow: '0 10px 15px -3px rgba(0,0,0,0.2)', zIndex: 9999, fontSize: '0.82rem', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '8px' }}>
+        <div className="screen-only-btn" style={{ position: 'fixed', top: '16px', right: '16px', backgroundColor: '#15803d', color: '#ffffff', padding: '0.6rem 1.2rem', borderRadius: '8px', boxShadow: '0 10px 15px -3px rgba(0,0,0,0.2)', zIndex: 9999, fontSize: '0.82rem', fontWeight: 700, display: 'flex', alignItems: 'center', gap: '8px' }}>
           <Check size={15} />
           <span>{swapToast}</span>
         </div>
@@ -1652,7 +2133,7 @@ export default function Step6MasterGrid({
 
       {/* BANNER SWAP */}
       {swapSourceSlot && (
-        <div style={{
+        <div className="screen-only-header" style={{
           backgroundColor: '#eff6ff',
           border: '1.5px solid #2563eb',
           borderRadius: '10px',
@@ -1821,7 +2302,7 @@ export default function Step6MasterGrid({
                 onChange={(e) => setSelectedClassId(e.target.value)}
                 style={{ padding: '0.32rem 0.65rem', borderRadius: '6px', border: '1px solid #cbd5e1', fontSize: '0.76rem', fontWeight: 700, backgroundColor: '#ffffff', color: '#0f172a' }}
               >
-                {classes.map(c => (
+                {activeClasses.map(c => (
                   <option key={c.id} value={c.id}>{c.name} ({c.academicStage === 'STAGE_1' ? 'Tahap 1' : 'Tahap 2'})</option>
                 ))}
               </select>
@@ -1966,8 +2447,8 @@ export default function Step6MasterGrid({
 
           <button 
             type="button" 
-            onClick={() => window.print()}
-            style={{ backgroundColor: '#0f172a', color: '#ffffff', border: 'none', padding: '0.35rem 0.85rem', borderRadius: '6px', fontSize: '0.74rem', fontWeight: 700, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+            onClick={handlePrintTimetable}
+            style={{ backgroundColor: '#0f172a', color: '#ffffff', border: 'none', padding: '0.35rem 0.85rem', borderRadius: '6px', fontSize: '0.74rem', fontWeight: 700, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: '4px', position: 'relative', zIndex: 10 }}
           >
             <Printer size={13} /> Cetak
           </button>
@@ -1975,14 +2456,17 @@ export default function Step6MasterGrid({
       </div>
 
       {/* KAD KONTENA UTAMA JADUAL WAKTU */}
-      <div style={{
-        backgroundColor: '#ffffff',
-        border: '1px solid #cbd5e1',
-        borderRadius: '12px',
-        padding: '0.75rem',
-        boxShadow: '0 1px 3px rgba(0,0,0,0.05)',
-        marginBottom: '0.85rem'
-      }}>
+      <div
+        className="timetable-print-card"
+        style={{
+          backgroundColor: '#ffffff',
+          border: '1px solid #cbd5e1',
+          borderRadius: '12px',
+          padding: '0.75rem',
+          boxShadow: '0 1px 3px rgba(0,0,0,0.05)',
+          marginBottom: '0.85rem'
+        }}
+      >
         
         {/* Reben Maklumat */}
         <div style={{
@@ -1990,6 +2474,7 @@ export default function Step6MasterGrid({
           justifyContent: 'space-between',
           alignItems: 'center',
           flexWrap: 'wrap',
+          gap: '8px',
           backgroundColor: '#f8fafc',
           borderBottom: '1.5px solid #e2e8f0',
           padding: '6px 10px',
@@ -2001,7 +2486,28 @@ export default function Step6MasterGrid({
             <>
               <div><span style={{ color: '#64748b' }}>Kelas:</span> <strong style={{ color: '#0f172a' }}>{selectedClassObj?.name}</strong></div>
               <div><span style={{ color: '#64748b' }}>Guru Kelas:</span> <strong style={{ color: '#0f172a' }}>{getGuruKelasForClass(selectedClassId)}</strong></div>
-              <div><span style={{ color: '#64748b' }}>Sesi:</span> <strong style={{ color: '#0f172a' }}>{isPdprActive ? 'PdPR 2026/2027' : '2026 / 2027'}</strong></div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                {isFreeMatrixMode && (
+                  <span
+                    className="screen-only-btn"
+                    style={{
+                      background: '#f3e8ff',
+                      color: '#6b21a8',
+                      border: '1px solid #d8b4fe',
+                      padding: '1px 8px',
+                      borderRadius: '9999px',
+                      fontSize: '0.66rem',
+                      fontWeight: 800,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '4px'
+                    }}
+                  >
+                    <Wand2 size={11} /> Mod Tetapan Bebas
+                  </span>
+                )}
+                <span><span style={{ color: '#64748b' }}>Sesi:</span> <strong style={{ color: '#0f172a' }}>{isPdprActive ? 'PdPR 2026/2027' : '2026 / 2027'}</strong></span>
+              </div>
             </>
           )}
           {activeVersion === 'TEACHER' && (
@@ -2014,15 +2520,15 @@ export default function Step6MasterGrid({
           {activeVersion === 'MASTER_ALL' && (
             <>
               <div><span style={{ color: '#64748b' }}>Jadual Induk:</span> <strong style={{ color: '#0f172a' }}>Hari {daysOfWeek[masterDayFilter - 1]}</strong></div>
-              <div><span style={{ color: '#64748b' }}>Jumlah Kelas:</span> <strong style={{ color: '#0f172a' }}>{classes.length} Kelas</strong></div>
+              <div><span style={{ color: '#64748b' }}>Jumlah Kelas Aktif:</span> <strong style={{ color: '#0f172a' }}>{activeClasses.length} Kelas</strong></div>
               <div><span style={{ color: '#64748b' }}>Sesi:</span> <strong style={{ color: '#0f172a' }}>{isPdprActive ? 'PdPR 2026/2027' : '2026 / 2027'}</strong></div>
             </>
           )}
         </div>
 
-        {/* JADUAL INDUK SEKOLAH */}
+        {/* JADUAL INDUK SEKOLAH (HANYA KELAS YANG TELAH LENGKAP DIJANA) */}
         {activeVersion === 'MASTER_ALL' && (
-          <div className={styles.gridWrapper} style={{ border: '1px solid #cbd5e1', borderRadius: '8px', overflow: 'hidden' }}>
+          <div className={`${styles.gridWrapper} timetable-print-grid-wrap`} style={{ border: '1px solid #cbd5e1', borderRadius: '8px', overflow: 'hidden' }}>
             <table className={styles.timetable} style={{ width: '100%', borderCollapse: 'collapse' }}>
               <thead>
                 <tr>
@@ -2036,7 +2542,7 @@ export default function Step6MasterGrid({
                 </tr>
               </thead>
               <tbody>
-                {classes.map(cls => {
+                {activeClasses.map(cls => {
                   const rowCells = getRowCells(masterDayFilter, cls.id);
                   return (
                     <tr key={cls.id}>
@@ -2054,7 +2560,7 @@ export default function Step6MasterGrid({
 
         {/* JADUAL KELAS & JADUAL GURU INDIVIDU */}
         {(activeVersion === 'CLASS' || activeVersion === 'TEACHER') && (
-          <div className={styles.gridWrapper} style={{ border: '1px solid #cbd5e1', borderRadius: '8px', overflow: 'hidden' }}>
+          <div className={`${styles.gridWrapper} timetable-print-grid-wrap`} style={{ border: '1px solid #cbd5e1', borderRadius: '8px', overflow: 'hidden' }}>
             <table className={styles.timetable} style={{ width: '100%', borderCollapse: 'collapse' }}>
               <thead>
                 <tr>
@@ -2088,9 +2594,9 @@ export default function Step6MasterGrid({
         )}
       </div>
 
-      {/* JADUAL RUMUSAN PdP GURU INDIVIDU DENGAN LAJUR PERBANDINGAN SEBENAR VS SEMASA */}
+      {/* JADUAL RUMUSAN PdP GURU INDIVIDU */}
       {activeVersion === 'TEACHER' && selectedTeacherSubjectBreakdown && (
-        <div style={{ backgroundColor: '#ffffff', border: '1px solid #cbd5e1', borderRadius: '12px', padding: '10px 14px', marginBottom: '8px', boxShadow: '0 1px 3px rgba(0, 0, 0, 0.05)' }}>
+        <div className="screen-only-summary" style={{ backgroundColor: '#ffffff', border: '1px solid #cbd5e1', borderRadius: '12px', padding: '10px 14px', marginBottom: '8px', boxShadow: '0 1px 3px rgba(0, 0, 0, 0.05)' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', borderBottom: '1px solid #f1f5f9', paddingBottom: '6px' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
               <BarChart3 size={15} color="#2563eb" />
@@ -2099,7 +2605,6 @@ export default function Step6MasterGrid({
               </span>
             </div>
             
-            {/* LENCANA STATUS PERBANDINGAN KUOTA */}
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
               <span style={{ fontSize: '0.72rem', color: '#64748b' }}>
                 Had Maksimum: <strong style={{ color: selectedTeacherSubjectBreakdown.isOverload ? '#dc2626' : '#0f172a' }}>{selectedTeacherSubjectBreakdown.maxLimit} Waktu</strong> Seminggu
@@ -2134,8 +2639,6 @@ export default function Step6MasterGrid({
                 <th style={{ width: '60px', textAlign: 'center', border: '1px solid #cbd5e1', padding: '5px 3px', fontWeight: 700, color: '#1e293b' }}>Kod</th>
                 <th style={{ textAlign: 'left', border: '1px solid #cbd5e1', padding: '5px 8px', fontWeight: 700, color: '#1e293b' }}>Mata Pelajaran</th>
                 <th style={{ textAlign: 'left', border: '1px solid #cbd5e1', padding: '5px 8px', fontWeight: 700, color: '#1e293b' }}>Kelas Terlibat</th>
-                
-                {/* LAJUR PERBANDINGAN: KUOTA SEBENAR VS SEMASA */}
                 <th style={{ width: '120px', textAlign: 'center', border: '1px solid #cbd5e1', padding: '5px 4px', fontWeight: 700, color: '#1e40af', background: '#eff6ff' }}>
                   Kuota Ditugaskan (L5)
                 </th>
@@ -2169,18 +2672,12 @@ export default function Step6MasterGrid({
                     <td style={{ textAlign: 'left', border: '1px solid #cbd5e1', padding: '4px 8px', color: '#475569' }}>
                       {Array.from(item.classesList).join(', ') || '-'}
                     </td>
-                    
-                    {/* KUOTA DITUGASKAN (L5) */}
                     <td style={{ textAlign: 'center', border: '1px solid #cbd5e1', padding: '4px', fontWeight: 700, color: '#1d4ed8', background: '#eff6ff' }}>
                       {item.assignedCount} Waktu ({item.assignedCount}W)
                     </td>
-
-                    {/* KUOTA TERJANA (L6) - MERAH JIKA KURANG DARIPADA YANG DITETAPKAN */}
                     <td style={{ textAlign: 'center', border: '1px solid #cbd5e1', padding: '4px', fontWeight: 800, color: isUnderPlaced ? '#dc2626' : '#15803d' }}>
                       {item.scheduledCount} Waktu ({item.scheduledCount}W)
                     </td>
-
-                    {/* BEZA STATUS */}
                     <td style={{ textAlign: 'center', border: '1px solid #cbd5e1', padding: '4px' }}>
                       {isUnderPlaced ? (
                         <span style={{ color: '#dc2626', fontWeight: 700, fontSize: '0.64rem' }}>
@@ -2196,7 +2693,6 @@ export default function Step6MasterGrid({
                         </span>
                       )}
                     </td>
-
                     <td style={{ textAlign: 'center', border: '1px solid #cbd5e1', padding: '4px', color: '#475569', fontWeight: 600 }}>
                       {itemHours} Jam
                     </td>
@@ -2209,18 +2705,12 @@ export default function Step6MasterGrid({
                 <td colSpan={4} style={{ textAlign: 'right', border: '1px solid #cbd5e1', padding: '6px 10px', fontWeight: 800, color: '#0f172a' }}>
                   Jumlah Keseluruhan Waktu Mengajar:
                 </td>
-                
-                {/* TOTAL KUOTA SEBENAR (L5) */}
                 <td style={{ textAlign: 'center', border: '1px solid #cbd5e1', padding: '6px', color: selectedTeacherSubjectBreakdown.grandAssignedTotal > selectedTeacherSubjectBreakdown.maxLimit ? '#dc2626' : '#1d4ed8', fontWeight: 800, background: '#eff6ff', fontSize: '0.74rem' }}>
                   {selectedTeacherSubjectBreakdown.grandAssignedTotal} Waktu
                 </td>
-
-                {/* TOTAL KUOTA SEMASA (L6) - MERAH JIKA LEBIH HAD */}
                 <td style={{ textAlign: 'center', border: '1px solid #cbd5e1', padding: '6px', color: selectedTeacherSubjectBreakdown.totalScheduled > selectedTeacherSubjectBreakdown.maxLimit ? '#dc2626' : '#15803d', fontWeight: 800, fontSize: '0.74rem' }}>
                   {selectedTeacherSubjectBreakdown.totalScheduled} Waktu
                 </td>
-
-                {/* STATUS FOOTER */}
                 <td style={{ textAlign: 'center', border: '1px solid #cbd5e1', padding: '6px', fontWeight: 800 }}>
                   {selectedTeacherSubjectBreakdown.totalScheduled > selectedTeacherSubjectBreakdown.maxLimit ? (
                     <span style={{ color: '#dc2626', fontSize: '0.66rem' }}>
@@ -2236,29 +2726,18 @@ export default function Step6MasterGrid({
                     </span>
                   )}
                 </td>
-
                 <td style={{ textAlign: 'center', border: '1px solid #cbd5e1', padding: '6px', color: '#0f172a', fontWeight: 800 }}>
                   {selectedTeacherSubjectBreakdown.totalHours.toFixed(1)} Jam / Minggu
                 </td>
               </tr>
             </tfoot>
           </table>
-
-          {/* PERINGATAN KEKANGAN APABILA ADA WAKTU TERCICIR */}
-          {selectedTeacherSubjectBreakdown.totalScheduled < selectedTeacherSubjectBreakdown.grandAssignedTotal && (
-            <div style={{ marginTop: '6px', padding: '6px 10px', borderRadius: '6px', backgroundColor: '#fef2f2', border: '1px solid #fecaca', display: 'flex', alignItems: 'center', gap: '6px', fontSize: '0.68rem', color: '#991b1b' }}>
-              <AlertTriangle size={13} color="#dc2626" />
-              <span>
-                <strong>Nota Integriti:</strong> Terdapat {selectedTeacherSubjectBreakdown.grandAssignedTotal - selectedTeacherSubjectBreakdown.totalScheduled} waktu tidak dapat ditempatkan kerana kekangan hari cuti guru (cth: Isnin tiada kelas) bertembung dengan waktu kelas murid yang sudah padat.
-              </span>
-            </div>
-          )}
         </div>
       )}
 
       {/* JADUAL RUMUSAN KELAS */}
       {activeVersion === 'CLASS' && selectedClassSubjectBreakdown && (
-        <div style={{ backgroundColor: '#ffffff', border: '1px solid #cbd5e1', borderRadius: '12px', padding: '8px 12px', marginBottom: '8px', boxShadow: '0 1px 3px rgba(0, 0, 0, 0.05)' }}>
+        <div className="screen-only-summary" style={{ backgroundColor: '#ffffff', border: '1px solid #cbd5e1', borderRadius: '12px', padding: '8px 12px', marginBottom: '8px', boxShadow: '0 1px 3px rgba(0, 0, 0, 0.05)' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '5px', borderBottom: '1px solid #f1f5f9', paddingBottom: '4px' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
               <BarChart3 size={14} color="#2563eb" />
@@ -2287,7 +2766,7 @@ export default function Step6MasterGrid({
                 const cStyle = getSubjectColorStyle(item.code);
                 const itemHours = ((item.count * currentSlotDuration) / 60).toFixed(1);
                 return (
-                  <tr key={item.code} style={{ backgroundColor: idx % 2 === 0 ? '#ffffff' : '#f8fafc' }}>
+                  <tr key={`${item.code}_${idx}`} style={{ backgroundColor: idx % 2 === 0 ? '#ffffff' : '#f8fafc' }}>
                     <td style={{ textAlign: 'center', border: '1px solid #cbd5e1', padding: '3px', color: '#64748b' }}>{idx + 1}</td>
                     <td style={{ textAlign: 'center', border: '1px solid #cbd5e1', padding: '3px' }}>
                       <span style={{ padding: '1px 5px', borderRadius: '4px', fontSize: '0.62rem', fontWeight: 700, backgroundColor: cStyle.bg, color: cStyle.color, border: `1px solid ${cStyle.border}` }}>
@@ -2327,7 +2806,7 @@ export default function Step6MasterGrid({
 
       {/* JADUAL RUMUSAN INDUK GURU */}
       {activeVersion === 'MASTER_ALL' && (
-        <div style={{ backgroundColor: '#ffffff', border: '1px solid #cbd5e1', borderRadius: '12px', padding: '8px 12px', marginBottom: '8px', boxShadow: '0 1px 3px rgba(0, 0, 0, 0.05)' }}>
+        <div className="screen-only-summary" style={{ backgroundColor: '#ffffff', border: '1px solid #cbd5e1', borderRadius: '12px', padding: '8px 12px', marginBottom: '8px', boxShadow: '0 1px 3px rgba(0, 0, 0, 0.05)' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '5px', borderBottom: '1px solid #f1f5f9', paddingBottom: '4px' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
               <BarChart3 size={14} color="#2563eb" />
@@ -2362,6 +2841,7 @@ export default function Step6MasterGrid({
                 const dayCounts = [1, 2, 3, 4, 5].map(d => {
                   const uniqueDaySlots = new Set<string>();
                   entries.forEach(e => {
+                    if ((e as any).isRecess || e.subjectId === 'R1' || e.subjectId === 'R2' || e.subjectId === 'BERSURAI') return;
                     const match = e.teacherId === t.id || e.teacherId === t.code || (e.isCocurricular && e.teacherId === 'ALL_TEACHERS');
                     if (match && e.timeSlotId.startsWith(`d${d}_`)) {
                       uniqueDaySlots.add(e.timeSlotId);
@@ -2388,19 +2868,13 @@ export default function Step6MasterGrid({
                     <td style={{ textAlign: 'center', border: '1px solid #cbd5e1', padding: '3px' }}>{dayCounts[2]}W</td>
                     <td style={{ textAlign: 'center', border: '1px solid #cbd5e1', padding: '3px' }}>{dayCounts[3]}W</td>
                     <td style={{ textAlign: 'center', border: '1px solid #cbd5e1', padding: '3px' }}>{dayCounts[4]}W</td>
-                    
-                    {/* KUOTA L5 */}
                     <td style={{ textAlign: 'center', border: '1px solid #cbd5e1', padding: '3px', fontWeight: 800, background: '#eff6ff', color: assignedTotal > maxLimit ? '#dc2626' : '#1d4ed8' }}>
                       {assignedTotal}W
                     </td>
-
-                    {/* DIJANA L6 */}
                     <td style={{ textAlign: 'center', border: '1px solid #cbd5e1', padding: '3px', fontWeight: 800, color: totalPlaced > maxLimit ? '#dc2626' : '#15803d' }}>
                       {totalPlaced}W
                     </td>
-
                     <td style={{ textAlign: 'center', border: '1px solid #cbd5e1', padding: '3px', color: '#64748b' }}>{maxLimit}W</td>
-                    
                     <td style={{ textAlign: 'center', border: '1px solid #cbd5e1', padding: '3px 5px' }}>
                       {isOver ? (
                         <span style={{ color: '#dc2626', fontWeight: 700 }}>⚠️ Lebih</span>
@@ -2446,7 +2920,7 @@ export default function Step6MasterGrid({
         </table>
       </div>
 
-      {/* BAR NAVIGASI PENAMAT: HANYA TOMBOL KEMBALI DAN STATUS SELESAI */}
+      {/* BAR NAVIGASI PENAMAT */}
       <div className="screen-only-btn" style={{
         display: 'flex',
         justifyContent: 'space-between',
@@ -2496,6 +2970,75 @@ export default function Step6MasterGrid({
           <span>Jadual Waktu Selesai Dijana & Sedia Digunakan</span>
         </div>
       </div>
+
+      {/* MODAL KONFIGURASI ANJAL */}
+      {isFlexibleModalOpen && (
+        <div style={{ position: 'fixed', inset: 0, backgroundColor: 'rgba(0,0,0,0.4)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 300 }}>
+          <div style={{ backgroundColor: '#ffffff', padding: '1.25rem', borderRadius: '10px', maxWidth: '440px', width: '100%', boxShadow: '0 20px 25px -5px rgba(0,0,0,0.2)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.75rem', borderBottom: '1px solid #e2e8f0', paddingBottom: '0.4rem' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <Moon size={16} color="#d97706" />
+                <h3 style={{ fontSize: '0.95rem', fontWeight: 800, margin: 0, color: '#0f172a' }}>
+                  Tetapan Jadual Anjal (Ramadan / Khas)
+                </h3>
+              </div>
+              <button 
+                type="button" 
+                onClick={() => setIsFlexibleModalOpen(false)}
+                style={{ background: 'none', border: 'none', cursor: 'pointer', padding: '4px' }}
+              >
+                <X size={15} color="#64748b" />
+              </button>
+            </div>
+
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.65rem', marginBottom: '0.85rem' }}>
+              <div>
+                <label style={{ display: 'block', fontSize: '0.74rem', fontWeight: 700, marginBottom: '2px' }}>Waktu Mula:</label>
+                <input
+                  type="time"
+                  className={styles.viewSelector}
+                  style={{ width: '100%', borderRadius: '6px' }}
+                  value={flexibleConfig.startTime}
+                  onChange={(e) => setFlexibleConfig({ ...flexibleConfig, startTime: e.target.value })}
+                />
+              </div>
+
+              <div>
+                <label style={{ display: 'block', fontSize: '0.74rem', fontWeight: 700, marginBottom: '2px' }}>Durasi 1 Waktu (Minit):</label>
+                <select
+                  className={styles.viewSelector}
+                  style={{ width: '100%', borderRadius: '6px' }}
+                  value={flexibleConfig.slotDurationMinutes}
+                  onChange={(e) => setFlexibleConfig({ ...flexibleConfig, slotDurationMinutes: Number(e.target.value) })}
+                >
+                  <option value={20}>20 Minit</option>
+                  <option value={25}>25 Minit</option>
+                </select>
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.4rem', borderTop: '1px solid #e2e8f0', paddingTop: '0.75rem' }}>
+              <button
+                type="button"
+                onClick={() => setIsFlexibleModalOpen(false)}
+                style={{ background: '#f1f5f9', border: '1px solid #cbd5e1', padding: '0.35rem 0.85rem', borderRadius: '6px', fontSize: '0.75rem', fontWeight: 700, color: '#475569', cursor: 'pointer' }}
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                style={{ backgroundColor: '#d97706', color: '#ffffff', border: 'none', padding: '0.35rem 1rem', borderRadius: '6px', fontSize: '0.75rem', fontWeight: 700, cursor: 'pointer' }}
+                onClick={() => {
+                  setScheduleMode('FLEXIBLE');
+                  setIsFlexibleModalOpen(false);
+                }}
+              >
+                Aktifkan Mod Anjal
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* MODAL KONFIGURASI PdPR */}
       {isPdprModalOpen && (
@@ -2729,7 +3272,7 @@ export default function Step6MasterGrid({
                 <select 
                   className={styles.viewSelector} 
                   style={{ width: '100%', borderRadius: '6px' }}
-                  value={activeModalEntry.entry.teacherId}
+                  value={activeModalEntry.entry.teacherId || 'ALL_TEACHERS'}
                   onChange={(e) => setActiveModalEntry({
                     ...activeModalEntry,
                     entry: { ...activeModalEntry.entry, teacherId: e.target.value }
@@ -2738,6 +3281,24 @@ export default function Step6MasterGrid({
                   <option value="ALL_TEACHERS">Semua Guru (Perhimpunan / Kokurikulum)</option>
                   {teachers.map(t => (
                     <option key={t.id} value={t.id}>{t.code} - {t.fullName}</option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label style={{ display: 'block', fontSize: '0.74rem', fontWeight: 700, marginBottom: '2px' }}>Bilik / Lokasi:</label>
+                <select 
+                  className={styles.viewSelector} 
+                  style={{ width: '100%', borderRadius: '6px' }}
+                  value={activeModalEntry.entry.roomId || ''}
+                  onChange={(e) => setActiveModalEntry({
+                    ...activeModalEntry,
+                    entry: { ...activeModalEntry.entry, roomId: e.target.value || null }
+                  })}
+                >
+                  <option value="">Bilik Darjah Asas (Kelas)</option>
+                  {rooms.map(r => (
+                    <option key={r.id} value={r.id}>{r.name} ({r.code})</option>
                   ))}
                 </select>
               </div>
